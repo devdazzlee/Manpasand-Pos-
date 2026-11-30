@@ -60,11 +60,11 @@ class OrderService {
         throw new AppError(400, 'One or more products not found or inactive');
       }
 
+      // Website always accepts orders — do not block on stock qty.
+      // Prefer a row with enough stock; otherwise any row (may go negative).
       const stockRecords = await tx.stock.findMany({
-        where: {
-          product_id: { in: productIds },
-          current_quantity: { gte: 1 },
-        },
+        where: { product_id: { in: productIds } },
+        orderBy: { current_quantity: 'desc' },
       });
 
       let totalAmount = new Prisma.Decimal(0);
@@ -78,14 +78,10 @@ class OrderService {
           throw new AppError(400, `Product not found: ${item.productId}`);
         }
 
-        // Find stock record with sufficient quantity
-        const stock = stockRecords.find(
-          s => s.product_id === item.productId && s.current_quantity.gte(item.quantity)
-        );
-
-        if (!stock) {
-          throw new AppError(400, `Insufficient stock for product ${product.name}`);
-        }
+        const stock =
+          stockRecords.find(
+            (s) => s.product_id === item.productId && s.current_quantity.gte(item.quantity),
+          ) || stockRecords.find((s) => s.product_id === item.productId);
 
         const itemTotal = new Prisma.Decimal(product.sales_rate_inc_dis_and_tax).times(item.quantity);
         totalAmount = totalAmount.plus(itemTotal);
@@ -97,30 +93,30 @@ class OrderService {
           total_price: itemTotal,
         });
 
-        // Decrement stock
-        stockUpdates.push(tx.stock.update({
-          where: {
-            product_id_branch_id: {
-              product_id: product.id,
-              branch_id: stock.branch_id,
+        if (stock) {
+          stockUpdates.push(tx.stock.update({
+            where: {
+              product_id_branch_id: {
+                product_id: product.id,
+                branch_id: stock.branch_id,
+              },
             },
-          },
-          data: {
-            current_quantity: { decrement: item.quantity },
-          },
-        }));
+            data: {
+              current_quantity: { decrement: item.quantity },
+            },
+          }));
 
-        // Record stock movement
-        stockMovements.push(tx.stockMovement.create({
-          data: {
-            product: { connect: { id: product.id } },
-            branch: { connect: { id: stock.branch_id } },
-            movement_type: 'SALE',
-            quantity_change: -item.quantity,
-            previous_qty: stock.current_quantity,
-            new_qty: stock.current_quantity.minus(item.quantity),
-          },
-        }));
+          stockMovements.push(tx.stockMovement.create({
+            data: {
+              product: { connect: { id: product.id } },
+              branch: { connect: { id: stock.branch_id } },
+              movement_type: 'SALE',
+              quantity_change: -item.quantity,
+              previous_qty: stock.current_quantity,
+              new_qty: stock.current_quantity.minus(item.quantity),
+            },
+          }));
+        }
       }
 
       await Promise.all([...stockUpdates, ...stockMovements]);

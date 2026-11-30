@@ -25,10 +25,12 @@ const SORT_MAP: Record<Exclude<SortKey, 'best-selling'>, Prisma.ProductOrderByWi
 /** Rolling window for “most selling” — long enough to be stable, short enough to stay current. */
 const BEST_SELLING_WINDOW_DAYS = 90;
 
-/** Products visible on the public site (product flag + parent category flag). */
+/** Products visible on the public site (product flag + parent category flag).
+ *  Child variant SKUs are hidden from grids — only parents / standalones list. */
 const WEBSITE_PRODUCT_WHERE: Prisma.ProductWhereInput = {
   is_active: true,
   display_on_website: true,
+  parent_id: null,
   category: { display_on_website: true },
 };
 
@@ -44,6 +46,10 @@ const PRODUCT_CARD_SELECT = {
   is_featured: true,
   is_active: true,
   display_on_website: true,
+  is_variant_parent: true,
+  parent_id: true,
+  variant_label: true,
+  variant_option: true,
   category_id: true,
   created_at: true,
   category: { select: { id: true, name: true, slug: true } },
@@ -70,7 +76,12 @@ const CATEGORY_CARD_SELECT = {
   _count: {
     select: {
       products: {
-        where: { is_active: true, display_on_website: true, category: { display_on_website: true } },
+        where: {
+          is_active: true,
+          display_on_website: true,
+          parent_id: null,
+          category: { display_on_website: true },
+        },
       },
     },
   },
@@ -87,11 +98,15 @@ function shapeProduct(p: ProductCard) {
     code: p.code,
     sku: p.sku,
     description: p.description,
-    price: p.sales_rate_inc_dis_and_tax,
-    base_price: p.sales_rate_exc_dis_and_tax,
-    discount_amount: p.discount_amount,
+    price: Number(p.sales_rate_inc_dis_and_tax) || 0,
+    base_price: Number(p.sales_rate_exc_dis_and_tax) || 0,
+    discount_amount: Number(p.discount_amount) || 0,
     is_featured: p.is_featured,
     is_active: p.is_active,
+    is_variant_parent: p.is_variant_parent,
+    parent_id: p.parent_id,
+    variant_label: p.variant_label,
+    variant_option: p.variant_option,
     category_id: p.category_id,
     category: p.category,
     unit: p.unit,
@@ -99,6 +114,51 @@ function shapeProduct(p: ProductCard) {
     images: p.ProductImage?.map((i) => i.image) ?? [],
     created_at: p.created_at,
   };
+}
+
+type ShapedProduct = ReturnType<typeof shapeProduct>;
+
+/** Parent shell rows often have 0 price — use cheapest active child for grid cards. */
+async function withParentMinPrices(products: ShapedProduct[]): Promise<ShapedProduct[]> {
+  const parentIds = products.filter((p) => p.is_variant_parent).map((p) => p.id);
+  if (!parentIds.length) return products;
+
+  const children = await prisma.product.findMany({
+    where: { parent_id: { in: parentIds }, is_active: true },
+    select: {
+      parent_id: true,
+      sales_rate_inc_dis_and_tax: true,
+      sales_rate_exc_dis_and_tax: true,
+      discount_amount: true,
+    },
+  });
+
+  const minByParent = new Map<
+    string,
+    { price: number; base: number; discount: number }
+  >();
+  for (const c of children) {
+    if (!c.parent_id) continue;
+    const price = Number(c.sales_rate_inc_dis_and_tax) || 0;
+    const base = Number(c.sales_rate_exc_dis_and_tax) || 0;
+    const discount = Number(c.discount_amount) || 0;
+    const cur = minByParent.get(c.parent_id);
+    if (!cur || price < cur.price) {
+      minByParent.set(c.parent_id, { price, base, discount });
+    }
+  }
+
+  return products.map((p) => {
+    if (!p.is_variant_parent) return p;
+    const min = minByParent.get(p.id);
+    if (!min) return p;
+    return {
+      ...p,
+      price: min.price,
+      base_price: min.base,
+      discount_amount: min.discount,
+    };
+  });
 }
 
 function shapeCategory(c: CategoryCard) {
@@ -133,7 +193,7 @@ export class WebService {
     const bestLimit =
       opts.bestLimit === 0 ? 0 : clampLimit(opts.bestLimit ?? featuredLimit, 0, 24);
     const categoriesLimit = clampLimit(opts.categoriesLimit, 24, 50);
-    const cacheKey = `${WEB_CACHE_PREFIXES.HOME}v7:f${featuredLimit}:b${bestLimit}:c${categoriesLimit}`;
+    const cacheKey = `${WEB_CACHE_PREFIXES.HOME}v8:f${featuredLimit}:b${bestLimit}:c${categoriesLimit}`;
 
     return withCache(cacheKey, WEB_CACHE_TTL.HOME, async () => {
       const [featured, bestPack, categories, productCount, featuredTotal, categoriesTotal] =
@@ -144,14 +204,12 @@ export class WebService {
             : Promise.resolve({ products: [] as ReturnType<typeof shapeProduct>[], total: 0 }),
           this.loadHomeCategories(categoriesLimit),
           prisma.product.count({
-            where: { is_active: true, display_on_website: true, category: { display_on_website: true } },
+            where: WEBSITE_PRODUCT_WHERE,
           }),
           prisma.product.count({
             where: {
-              is_active: true,
-              display_on_website: true,
+              ...WEBSITE_PRODUCT_WHERE,
               is_featured: true,
-              category: { display_on_website: true },
             },
           }),
           prisma.category.count({ where: { is_active: true, display_on_website: true } }),
@@ -233,13 +291,14 @@ export class WebService {
 
   /** Fetch product cards and keep the caller’s id order (Prisma findMany does not). */
   private async productsInOrder(ids: string[]) {
-    if (!ids.length) return [] as ReturnType<typeof shapeProduct>[];
+    if (!ids.length) return [] as ShapedProduct[];
     const rows = await prisma.product.findMany({
       where: { id: { in: ids } },
       select: PRODUCT_CARD_SELECT,
     });
     const byId = new Map(rows.map((p) => [p.id, shapeProduct(p)]));
-    return ids.map((id) => byId.get(id)).filter(Boolean) as ReturnType<typeof shapeProduct>[];
+    const ordered = ids.map((id) => byId.get(id)).filter(Boolean) as ShapedProduct[];
+    return withParentMinPrices(ordered);
   }
 
   private async loadFeatured(limit: number) {
@@ -250,7 +309,9 @@ export class WebService {
       select: PRODUCT_CARD_SELECT,
     });
 
-    if (featured.length >= limit) return featured.map(shapeProduct);
+    if (featured.length >= limit) {
+      return withParentMinPrices(featured.map(shapeProduct));
+    }
 
     const need = limit - featured.length;
     const excludeIds = featured.map((p) => p.id);
@@ -264,7 +325,7 @@ export class WebService {
       select: PRODUCT_CARD_SELECT,
     });
 
-    return [...featured, ...fillers].map(shapeProduct);
+    return withParentMinPrices([...featured, ...fillers].map(shapeProduct));
   }
 
   private async loadBestSellers(limit: number) {
@@ -300,8 +361,12 @@ export class WebService {
           take: stillNeed,
           select: PRODUCT_CARD_SELECT,
         });
-        products = [...products, ...newestFill.map(shapeProduct)];
+        products = await withParentMinPrices([...products, ...newestFill.map(shapeProduct)]);
+      } else {
+        products = await withParentMinPrices(products);
       }
+    } else {
+      products = await withParentMinPrices(products);
     }
 
     // Load-more total: products with real sales in the window (not filler-only SKUs).
@@ -374,7 +439,7 @@ export class WebService {
     const page = clampPage(opts.page);
     const sort: SortKey =
       opts.sort === 'best-selling' || (opts.sort && opts.sort in SORT_MAP) ? (opts.sort as SortKey) : 'newest';
-    const cacheKey = `${WEB_CACHE_PREFIXES.CATEGORY_DETAIL}${trimmed}:p${page}:l${limit}:s${sort}`;
+    const cacheKey = `${WEB_CACHE_PREFIXES.CATEGORY_DETAIL}v2:${trimmed}:p${page}:l${limit}:s${sort}`;
 
     return withCache(cacheKey, WEB_CACHE_TTL.CATEGORY_DETAIL, async () => {
       const category = await prisma.category.findUnique({
@@ -390,6 +455,7 @@ export class WebService {
         category_id: category.id,
         is_active: true,
         display_on_website: true,
+        parent_id: null,
       };
 
       if (sort === 'best-selling') {
@@ -414,7 +480,7 @@ export class WebService {
 
       return {
         category: shapeCategory(category),
-        products: products.map(shapeProduct),
+        products: await withParentMinPrices(products.map(shapeProduct)),
         meta: {
           total,
           page,
@@ -453,7 +519,7 @@ export class WebService {
         take: limit - data.length,
         select: PRODUCT_CARD_SELECT,
       });
-      data = [...data, ...fillers.map(shapeProduct)];
+      data = await withParentMinPrices([...data, ...fillers.map(shapeProduct)]);
     }
 
     const filteredTotal = await prisma.product.count({ where: productWhere });
@@ -519,7 +585,7 @@ export class WebService {
       };
     }
 
-    const cacheKey = `${WEB_CACHE_PREFIXES.PRODUCT_LIST}v2:p${page}:l${limit}:s${sort}:q${search.toLowerCase()}:c${
+    const cacheKey = `${WEB_CACHE_PREFIXES.PRODUCT_LIST}v3:p${page}:l${limit}:s${sort}:q${search.toLowerCase()}:c${
       opts.category_id ?? opts.category_slug ?? ''
     }:sc${opts.subcategory_id ?? ''}:min${min ?? ''}:max${max ?? ''}:f${opts.featured ? 1 : 0}`;
 
@@ -540,7 +606,7 @@ export class WebService {
       ]);
 
       return {
-        data: rows.map(shapeProduct),
+        data: await withParentMinPrices(rows.map(shapeProduct)),
         meta: {
           total,
           page,
@@ -556,8 +622,8 @@ export class WebService {
     const trimmed = id?.trim();
     if (!trimmed) throw new AppError(400, 'Product id is required');
 
-    return withCache(`${WEB_CACHE_PREFIXES.PRODUCT_DETAIL}${trimmed}`, WEB_CACHE_TTL.PRODUCT_DETAIL, async () => {
-      const product = await prisma.product.findUnique({
+    return withCache(`${WEB_CACHE_PREFIXES.PRODUCT_DETAIL}v3:${trimmed}`, WEB_CACHE_TTL.PRODUCT_DETAIL, async () => {
+      let product = await prisma.product.findUnique({
         where: { id: trimmed },
         select: {
           ...PRODUCT_CARD_SELECT,
@@ -573,7 +639,34 @@ export class WebService {
         },
       });
 
-      if (!product || !product.is_active || product.display_on_website === false) {
+      if (!product || !product.is_active) {
+        throw new AppError(404, 'Product not found');
+      }
+
+      // Opening a child SKU URL → show the parent listing with all packs.
+      let selectedVariantId: string | null = null;
+      if (product.parent_id) {
+        selectedVariantId = product.id;
+        const parent = await prisma.product.findUnique({
+          where: { id: product.parent_id },
+          select: {
+            ...PRODUCT_CARD_SELECT,
+            ProductImage: {
+              where: { status: 'COMPLETE' as const },
+              select: { image: true },
+            },
+            tax: { select: { id: true, name: true, percentage: true } },
+            brand: { select: { id: true, name: true } },
+            subcategory: { select: { id: true, name: true } },
+            stock: { select: { current_quantity: true, reserved_quantity: true } },
+            website_quantity_options: true,
+          },
+        });
+        if (!parent || !parent.is_active) throw new AppError(404, 'Product not found');
+        product = parent;
+      }
+
+      if (product.display_on_website === false && !product.is_variant_parent) {
         throw new AppError(404, 'Product not found');
       }
       const catOk = await prisma.category.findFirst({
@@ -587,17 +680,71 @@ export class WebService {
         0
       );
 
+      const variantRows = product.is_variant_parent
+        ? await prisma.product.findMany({
+            where: { parent_id: product.id, is_active: true },
+            orderBy: [{ variant_label: 'asc' }, { name: 'asc' }],
+            select: {
+              id: true,
+              name: true,
+              sku: true,
+              variant_label: true,
+              variant_option: true,
+              sales_rate_exc_dis_and_tax: true,
+              sales_rate_inc_dis_and_tax: true,
+              discount_amount: true,
+              stock: { select: { current_quantity: true, reserved_quantity: true } },
+              ProductImage: {
+                where: { status: 'COMPLETE' as const },
+                select: { image: true },
+                take: 1,
+              },
+            },
+          })
+        : [];
+
+      const variants = variantRows.map((v) => {
+        const avail = (v.stock ?? []).reduce(
+          (sum, s) => sum + Number(s.current_quantity ?? 0) - Number(s.reserved_quantity ?? 0),
+          0,
+        );
+        return {
+          id: v.id,
+          name: v.name,
+          sku: v.sku,
+          label: v.variant_label || v.name,
+          option: v.variant_option || 'weight',
+          price: v.sales_rate_inc_dis_and_tax,
+          base_price: v.sales_rate_exc_dis_and_tax,
+          discount_amount: v.discount_amount,
+          image: v.ProductImage?.[0]?.image ?? null,
+          in_stock: avail > 0,
+          available_stock: avail,
+        };
+      });
+
       const shaped = shapeProduct(product as ProductCard);
+      const fromPrice =
+        variants.length > 0
+          ? Math.min(...variants.map((v) => Number(v.price) || 0))
+          : shaped.price;
+
       return {
         ...shaped,
+        price: variants.length ? fromPrice : shaped.price,
         images: product.ProductImage?.map((i) => i.image) ?? [],
         tax: product.tax,
         brand: product.brand,
         subcategory: product.subcategory,
-        in_stock: totalStock > 0,
-        available_stock: totalStock,
-        // Product's own website quantity choices (product unit); empty = website default list.
-        website_quantity_options: product.website_quantity_options ?? [],
+        in_stock: variants.length ? variants.some((v) => v.in_stock) : totalStock > 0,
+        available_stock: variants.length
+          ? variants.reduce((s, v) => s + Number(v.available_stock || 0), 0)
+          : totalStock,
+        website_quantity_options: product.is_variant_parent
+          ? []
+          : product.website_quantity_options ?? [],
+        variants,
+        selected_variant_id: selectedVariantId || variants[0]?.id || null,
       };
     });
   }

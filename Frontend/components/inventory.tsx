@@ -3,6 +3,11 @@
 import { SHOW_STITCH_TYPE } from "@/config/constants";
 import { WebsiteQuantityOptions } from "@/components/inventory/website-quantity-options"
 import { ProductPriceHistory } from "@/components/inventory/product-price-history"
+import {
+  ProductVariantsEditor,
+  emptyVariantRow,
+  type ProductVariantRow,
+} from "@/components/inventory/product-variants-editor"
 import { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -646,6 +651,10 @@ const ProductForm = ({
   autoFocusBarcode,
   onBarcodeTakenChange,
   onSubcategoryCreated,
+  hasVariations,
+  onHasVariationsChange,
+  variantRows,
+  onVariantRowsChange,
 }: {
   productId?: string
   productInternalCode?: string
@@ -658,6 +667,10 @@ const ProductForm = ({
   /** Lets the page block saving while the code belongs to another product */
   onBarcodeTakenChange?: (taken: boolean) => void
   onSubcategoryCreated?: (item: DropdownOption) => void
+  hasVariations: boolean
+  onHasVariationsChange: (v: boolean) => void
+  variantRows: ProductVariantRow[]
+  onVariantRowsChange: (rows: ProductVariantRow[]) => void
   onSubmit: () => void
   loading: boolean
   submitText: string
@@ -1373,7 +1386,7 @@ const ProductForm = ({
         <p className="text-xs text-muted-foreground">
           Turn off Show on website to keep the product on POS only (back inventory).
         </p>
-        {(formData.display_on_website ?? true) && (
+        {(formData.display_on_website ?? true) && !hasVariations && (
           <WebsiteQuantityOptions
             value={formData.website_quantity_options ?? []}
             onChange={(next) => updateFormData("website_quantity_options", next)}
@@ -1381,6 +1394,14 @@ const ProductForm = ({
           />
         )}
       </div>
+
+      <ProductVariantsEditor
+        enabled={hasVariations}
+        onEnabledChange={onHasVariationsChange}
+        rows={variantRows}
+        onChange={onVariantRowsChange}
+        disabled={loading}
+      />
 
       {/* Submit Button */}
       <div className="flex justify-end">
@@ -1393,7 +1414,12 @@ const ProductForm = ({
             !formData.name ||
             !formData.unit_id ||
             !formData.category_id ||
-            hasErrors
+            hasErrors ||
+            (hasVariations &&
+              (variantRows.length === 0 ||
+                variantRows.some(
+                  (r) => !r.variant_label.trim() || !(Number(r.sales_rate_inc_dis_and_tax) > 0),
+                )))
           }
         >
           {loading ? (
@@ -1558,6 +1584,8 @@ export default function Inventory() {
     images: [],
   })
   const [productBarcodeMode, setProductBarcodeMode] = useState<LabelBarcodeMode>("auto")
+  const [hasVariations, setHasVariations] = useState(false)
+  const [variantRows, setVariantRows] = useState<ProductVariantRow[]>([emptyVariantRow()])
   const [formLoading, setFormLoading] = useState(false)
   const [formErrors, setFormErrors] = useState<{ sku?: string; pct_or_hs_code?: string }>({})
   const [dropdownsLoading, setDropdownsLoading] = useState(false)
@@ -1916,6 +1944,29 @@ export default function Inventory() {
       // SKU field in the form, so never send an empty/invalid value.
       const { sku: formSku, ...formWithoutSku } = formData
       const sku = String(formSku || "").trim()
+      const variantsPayload = hasVariations
+        ? variantRows
+            .filter((r) => r.variant_label.trim())
+            .map((r) => ({
+              ...(r.id ? { id: r.id } : {}),
+              variant_label: r.variant_label.trim(),
+              variant_option: r.variant_option,
+              purchase_rate: Number(r.purchase_rate) || 0,
+              sales_rate_exc_dis_and_tax: Number(r.sales_rate_exc_dis_and_tax) || 0,
+              sales_rate_inc_dis_and_tax: Number(r.sales_rate_inc_dis_and_tax) || 0,
+              label_barcode: r.label_barcode?.trim() || undefined,
+              is_active: r.is_active !== false,
+            }))
+        : undefined
+      if (hasVariations && (!variantsPayload || variantsPayload.length === 0)) {
+        toast({
+          title: "Add at least one variation",
+          description: "Each pack/color needs a label and sale price.",
+          variant: "destructive",
+        })
+        setFormLoading(false)
+        return
+      }
       const dataToSubmit = {
         ...formWithoutSku,
         ...( /^\d{9}$/.test(sku) ? { sku } : {}),
@@ -1924,20 +1975,28 @@ export default function Inventory() {
             ? sanitizeManualBarcodeValue(formData.label_barcode || "") || undefined
             : undefined,
         pct_or_hs_code: formData.pct_or_hs_code ? String(formData.pct_or_hs_code) : undefined,
+        ...(hasVariations
+          ? {
+              is_variant_parent: true,
+              display_on_pos: false,
+              // Parent uses first variant price as display fallback
+              purchase_rate: variantsPayload![0].purchase_rate,
+              sales_rate_exc_dis_and_tax: variantsPayload![0].sales_rate_exc_dis_and_tax,
+              sales_rate_inc_dis_and_tax: variantsPayload![0].sales_rate_inc_dis_and_tax,
+              variants: variantsPayload,
+            }
+          : {}),
       }
 
       // Images are already uploaded — existingImageUrls has all Cloudinary URLs
       const created = await apiService.createProduct(dataToSubmit as ProductFormData, existingImageUrls)
       const createdId = created?.data?.id as string | undefined
 
-      // If the user entered a per-branch stock quantity, write it to that
-      // branch — each branch can carry a different quantity. Run them in
-      // parallel so saving to N branches is no slower than saving to one.
-      // Failures here are surfaced separately so a stock-write hiccup
-      // doesn't make the user think the product itself failed to save.
-      const branchesToStock = stockBranchIds.filter(
-        (bid) => (stockQtyByBranch[bid] ?? 0) > 0,
-      )
+      // Parent shells are not sellable — stock lives on child variant SKUs.
+      // Skip initial stock on the parent when creating a variation product.
+      const branchesToStock = hasVariations
+        ? []
+        : stockBranchIds.filter((bid) => (stockQtyByBranch[bid] ?? 0) > 0)
       if (createdId && branchesToStock.length > 0) {
         const results = await Promise.allSettled(
           branchesToStock.map((bid) =>
@@ -1990,6 +2049,29 @@ export default function Inventory() {
       // and the form has no SKU editor. Omitting keeps the existing DB value.
       const { sku: formSku, ...formWithoutSku } = formData
       const sku = String(formSku || "").trim()
+      const variantsPayload = hasVariations
+        ? variantRows
+            .filter((r) => r.variant_label.trim())
+            .map((r) => ({
+              ...(r.id ? { id: r.id } : {}),
+              variant_label: r.variant_label.trim(),
+              variant_option: r.variant_option,
+              purchase_rate: Number(r.purchase_rate) || 0,
+              sales_rate_exc_dis_and_tax: Number(r.sales_rate_exc_dis_and_tax) || 0,
+              sales_rate_inc_dis_and_tax: Number(r.sales_rate_inc_dis_and_tax) || 0,
+              label_barcode: r.label_barcode?.trim() || undefined,
+              is_active: r.is_active !== false,
+            }))
+        : []
+      if (hasVariations && variantsPayload.length === 0) {
+        toast({
+          title: "Add at least one variation",
+          description: "Each pack/color needs a label and sale price.",
+          variant: "destructive",
+        })
+        setFormLoading(false)
+        return
+      }
       const dataToSubmit = {
         ...formWithoutSku,
         ...( /^\d{9}$/.test(sku) ? { sku } : {}),
@@ -1999,6 +2081,16 @@ export default function Inventory() {
             : null,
         custom_code: null,
         pct_or_hs_code: formData.pct_or_hs_code ? String(formData.pct_or_hs_code) : undefined,
+        is_variant_parent: hasVariations,
+        ...(hasVariations
+          ? {
+              display_on_pos: false,
+              purchase_rate: variantsPayload[0].purchase_rate,
+              sales_rate_exc_dis_and_tax: variantsPayload[0].sales_rate_exc_dis_and_tax,
+              sales_rate_inc_dis_and_tax: variantsPayload[0].sales_rate_inc_dis_and_tax,
+              variants: variantsPayload,
+            }
+          : { variants: [] }),
       }
       // All images are already Cloudinary URLs — no base64, no large payload
       const updateResponse = await apiService.updateProduct(
@@ -2148,6 +2240,8 @@ export default function Inventory() {
     setStockBranchIds(posBranches.map((b) => b.id))
     setCurrentBranchStocks({})
     setProductBarcodeMode("auto")
+    setHasVariations(false)
+    setVariantRows([emptyVariantRow()])
     setDuplicatingFromName(null)
   }
 
@@ -2229,6 +2323,29 @@ export default function Inventory() {
         is_featured: fresh.is_featured ?? false,
         images: existingUrls,
       })
+
+      const childVariants = Array.isArray(fresh.variants) ? fresh.variants : []
+      if (fresh.is_variant_parent || childVariants.length > 0) {
+        setHasVariations(true)
+        setVariantRows(
+          childVariants.length
+            ? childVariants.map((v: any) => ({
+                id: v.id,
+                variant_label: v.variant_label || "",
+                variant_option: (v.variant_option as ProductVariantRow["variant_option"]) || "weight",
+                purchase_rate: toFormNumber(v.purchase_rate),
+                sales_rate_exc_dis_and_tax: toFormNumber(v.sales_rate_exc_dis_and_tax),
+                sales_rate_inc_dis_and_tax: toFormNumber(v.sales_rate_inc_dis_and_tax),
+                label_barcode: v.label_barcode || "",
+                sku: v.sku || "",
+                is_active: v.is_active !== false,
+              }))
+            : [emptyVariantRow()],
+        )
+      } else {
+        setHasVariations(false)
+        setVariantRows([emptyVariantRow()])
+      }
 
       if (fresh.supplier?.id && fresh.supplier?.name) {
         setSuppliers((prev) =>
@@ -2363,6 +2480,27 @@ export default function Inventory() {
         is_featured: fresh.is_featured ?? false,
         images: existingUrls,
       })
+
+      const dupVariants = Array.isArray(fresh.variants) ? fresh.variants : []
+      if (fresh.is_variant_parent || dupVariants.length > 0) {
+        setHasVariations(true)
+        setVariantRows(
+          dupVariants.length
+            ? dupVariants.map((v: any) => ({
+                variant_label: v.variant_label || "",
+                variant_option: (v.variant_option as ProductVariantRow["variant_option"]) || "weight",
+                purchase_rate: toFormNumber(v.purchase_rate),
+                sales_rate_exc_dis_and_tax: toFormNumber(v.sales_rate_exc_dis_and_tax),
+                sales_rate_inc_dis_and_tax: toFormNumber(v.sales_rate_inc_dis_and_tax),
+                label_barcode: "",
+                is_active: true,
+              }))
+            : [emptyVariantRow()],
+        )
+      } else {
+        setHasVariations(false)
+        setVariantRows([emptyVariantRow()])
+      }
 
       if (fresh.supplier?.id && fresh.supplier?.name) {
         setSuppliers((prev) =>
@@ -2695,6 +2833,13 @@ export default function Inventory() {
             setStockBranchIds={setStockBranchIds}
             branchOptions={posBranches}
             stockLabel={isEdit ? "Add Stock" : "Initial Stock"}
+            hasVariations={hasVariations}
+            onHasVariationsChange={(v) => {
+              setHasVariations(v)
+              if (v && variantRows.length === 0) setVariantRows([emptyVariantRow()])
+            }}
+            variantRows={variantRows}
+            onVariantRowsChange={setVariantRows}
             productId={isEdit ? editingProduct?.id : undefined}
             productInternalCode={isEdit ? editingProduct?.code : undefined}
             barcodeMode={productBarcodeMode}

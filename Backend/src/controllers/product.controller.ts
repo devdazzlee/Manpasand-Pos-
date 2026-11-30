@@ -29,8 +29,13 @@ export const uploadProductImage = asyncHandler(async (req: Request, res: Respons
 });
 
 export const createProduct = asyncHandler(async (req: Request, res: Response) => {
-    const { image_urls, ...productData } = req.body;
-    const product = await productService.createProduct(productData);
+    const { image_urls, variants, ...productData } = req.body;
+    const hasVariants = Array.isArray(variants) && variants.length > 0;
+    if (hasVariants) {
+        productData.is_variant_parent = true;
+        productData.display_on_pos = false;
+    }
+    let product: any = await productService.createProduct(productData);
 
     // Handle pre-uploaded image URLs (new flow)
     if (Array.isArray(image_urls) && image_urls.length > 0) {
@@ -43,6 +48,10 @@ export const createProduct = asyncHandler(async (req: Request, res: Response) =>
             product.id,
             req.files as Express.Multer.File[]
         );
+    }
+
+    if (hasVariants) {
+        product = await productService.syncProductVariants(product.id, variants);
     }
 
     await invalidateWebCatalogCache();
@@ -66,9 +75,18 @@ export const getProductCostHistory = asyncHandler(async (req: Request, res: Resp
 
 export const updateProduct = asyncHandler(async (req: Request, res: Response) => {
     // Separate image fields from product data
-    const { new_images, existing_images, images, ...updateData } = req.body;
+    const { new_images, existing_images, images, variants, ...updateData } = req.body;
 
-    const product = await productService.updateProduct(req.params.id, updateData, req.user?.id);
+    if (Array.isArray(variants) && variants.length > 0) {
+        updateData.is_variant_parent = true;
+        updateData.display_on_pos = false;
+    }
+
+    let product: any = await productService.updateProduct(req.params.id, updateData, req.user?.id);
+
+    if (Array.isArray(variants)) {
+        product = await productService.syncProductVariants(product.id, variants);
+    }
 
     new ApiResponse(product, 'Product updated successfully').send(res);
     void invalidateWebCatalogCache();

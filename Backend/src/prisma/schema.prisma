@@ -408,6 +408,16 @@ model Product {
   collection                 String?
   /// Stitched vs unstitched, kept apart from category so every report can split on it.
   stitch_type                StitchType?
+  /// Website listing shell that owns pack/color variants (not sold on the till).
+  is_variant_parent          Boolean      @default(false)
+  /// Child of a variant parent — real SKU with its own price / stock / barcode.
+  parent_id                  String?
+  parent                     Product?     @relation("ProductVariants", fields: [parent_id], references: [id], onDelete: SetNull)
+  variants                   Product[]    @relation("ProductVariants")
+  /// Customer-facing pack/color label, e.g. "250gms", "Red"
+  variant_label              String?
+  /// Option axis for this variant: weight | color | pack
+  variant_option             String?
   price_history              ProductPriceHistory[]
 
   // Relations
@@ -441,6 +451,8 @@ model Product {
   @@index([is_active])
   @@index([display_on_pos])
   @@index([display_on_website])
+  @@index([parent_id])
+  @@index([is_variant_parent, display_on_website])
 }
 
 enum StitchType {

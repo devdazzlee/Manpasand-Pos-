@@ -323,7 +323,17 @@ export class ProductService {
             non_inventory_item: data.non_inventory_item ?? false,
             is_deal: data.is_deal ?? false,
             is_featured: data.is_featured ?? false,
+            is_variant_parent: data.is_variant_parent ?? false,
         };
+
+        if (data.is_variant_parent) {
+            // Parent shell is listed on the website; till sells child SKUs only.
+            productData.display_on_pos = false;
+            productData.display_on_website = data.display_on_website ?? true;
+        }
+        if (data.parent_id) productData.parent_id = data.parent_id;
+        if (data.variant_label !== undefined) productData.variant_label = data.variant_label;
+        if (data.variant_option !== undefined) productData.variant_option = data.variant_option;
 
         // Only add optional fields if they have values
         if (data.pct_or_hs_code !== undefined) {
@@ -368,6 +378,16 @@ export class ProductService {
         if (data.non_inventory_item !== undefined) updateData.non_inventory_item = data.non_inventory_item;
         if (data.is_deal !== undefined) updateData.is_deal = data.is_deal;
         if (data.is_featured !== undefined) updateData.is_featured = data.is_featured;
+        if (data.is_variant_parent !== undefined) {
+            updateData.is_variant_parent = data.is_variant_parent;
+            if (data.is_variant_parent) {
+                updateData.display_on_pos = false;
+                if (data.display_on_website === undefined) updateData.display_on_website = true;
+            }
+        }
+        if (data.parent_id !== undefined) updateData.parent_id = data.parent_id || null;
+        if (data.variant_label !== undefined) updateData.variant_label = data.variant_label || null;
+        if (data.variant_option !== undefined) updateData.variant_option = data.variant_option || null;
         if ((data as any).collection !== undefined) updateData.collection = (data as any).collection?.trim() || null;
         if (data.stitch_type !== undefined) updateData.stitch_type = data.stitch_type || null;
         if (data.website_quantity_options !== undefined)
@@ -860,6 +880,28 @@ export class ProductService {
                         reserved_quantity: true,
                     },
                 },
+                variants: {
+                    orderBy: [{ variant_label: 'asc' }, { name: 'asc' }],
+                    select: {
+                        id: true,
+                        name: true,
+                        sku: true,
+                        label_barcode: true,
+                        variant_label: true,
+                        variant_option: true,
+                        purchase_rate: true,
+                        sales_rate_exc_dis_and_tax: true,
+                        sales_rate_inc_dis_and_tax: true,
+                        discount_amount: true,
+                        is_active: true,
+                        display_on_pos: true,
+                        display_on_website: true,
+                        parent_id: true,
+                    },
+                },
+                parent: {
+                    select: { id: true, name: true, is_variant_parent: true },
+                },
             },
         });
 
@@ -868,6 +910,156 @@ export class ProductService {
         }
 
         return product;
+    }
+
+    /**
+     * Create/update/link child SKUs under a variant parent.
+     * Existing product ids in `variants[].id` are linked (or updated); missing
+     * ids create new sellable children. Children not listed are unlinked (not deleted).
+     */
+    async syncProductVariants(
+        parentId: string,
+        variants: Array<{
+            id?: string;
+            name?: string;
+            variant_label: string;
+            variant_option?: string;
+            purchase_rate?: number;
+            sales_rate_exc_dis_and_tax: number;
+            sales_rate_inc_dis_and_tax: number;
+            discount_amount?: number;
+            sku?: string;
+            label_barcode?: string | null;
+            is_active?: boolean;
+        }>,
+    ) {
+        const parent = await prisma.product.findUnique({
+            where: { id: parentId },
+            select: {
+                id: true,
+                name: true,
+                unit_id: true,
+                category_id: true,
+                subcategory_id: true,
+                tax_id: true,
+                supplier_id: true,
+                brand_id: true,
+                is_variant_parent: true,
+            },
+        });
+        if (!parent) throw new AppError(404, 'Parent product not found');
+
+        if (!parent.is_variant_parent) {
+            await prisma.product.update({
+                where: { id: parentId },
+                data: { is_variant_parent: true, display_on_pos: false, display_on_website: true },
+            });
+        }
+
+        const keptIds: string[] = [];
+        for (const row of variants) {
+            const label = String(row.variant_label || '').trim();
+            if (!label) continue;
+            const option = row.variant_option || 'weight';
+            const childName = (row.name || `${parent.name} (${label})`).trim();
+            const priceExc = Number(row.sales_rate_exc_dis_and_tax) || 0;
+            const priceInc = Number(row.sales_rate_inc_dis_and_tax) || priceExc;
+            const purchase = Number(row.purchase_rate ?? 0) || 0;
+            const discount = Number(row.discount_amount ?? 0) || 0;
+
+            if (row.id) {
+                const existing = await prisma.product.findUnique({
+                    where: { id: row.id },
+                    select: { id: true, parent_id: true },
+                });
+                if (!existing) throw new AppError(400, `Variation product ${row.id} not found`);
+                if (existing.parent_id && existing.parent_id !== parentId) {
+                    throw new AppError(400, `"${label}" already belongs to another parent product`);
+                }
+                const skuTrim = row.sku?.trim();
+                if (skuTrim) {
+                    if (!isNineDigitNumericSku(skuTrim)) {
+                        throw new AppError(400, 'SKU must be exactly 9 digits (numbers only)');
+                    }
+                    const clash = await prisma.product.findFirst({
+                        where: { sku: skuTrim, NOT: { id: row.id } },
+                        select: { id: true },
+                    });
+                    if (clash) throw new AppError(400, `SKU ${skuTrim} is already used`);
+                }
+                await prisma.product.update({
+                    where: { id: row.id },
+                    data: {
+                        parent_id: parentId,
+                        is_variant_parent: false,
+                        variant_label: label,
+                        variant_option: option,
+                        name: childName,
+                        purchase_rate: purchase,
+                        sales_rate_exc_dis_and_tax: priceExc,
+                        sales_rate_inc_dis_and_tax: priceInc,
+                        discount_amount: discount,
+                        display_on_pos: true,
+                        display_on_website: false,
+                        is_active: row.is_active ?? true,
+                        ...(skuTrim ? { sku: skuTrim } : {}),
+                        ...(row.label_barcode !== undefined
+                            ? { label_barcode: row.label_barcode?.trim() || null }
+                            : {}),
+                    },
+                });
+                keptIds.push(row.id);
+            } else {
+                const code = await this.allocateNextProductCode(prisma);
+                const sku = await this.resolveSkuForCreate(
+                    { sku: row.sku, name: childName, purchase_rate: purchase, sales_rate_exc_dis_and_tax: priceExc, sales_rate_inc_dis_and_tax: priceInc } as any,
+                    prisma as any,
+                );
+                const created = await prisma.product.create({
+                    data: {
+                        code,
+                        sku,
+                        name: childName,
+                        unit_id: parent.unit_id,
+                        category_id: parent.category_id,
+                        subcategory_id: parent.subcategory_id,
+                        tax_id: parent.tax_id,
+                        supplier_id: parent.supplier_id,
+                        brand_id: parent.brand_id,
+                        parent_id: parentId,
+                        is_variant_parent: false,
+                        variant_label: label,
+                        variant_option: option,
+                        purchase_rate: purchase,
+                        sales_rate_exc_dis_and_tax: priceExc,
+                        sales_rate_inc_dis_and_tax: priceInc,
+                        discount_amount: discount,
+                        display_on_pos: true,
+                        display_on_website: false,
+                        is_active: row.is_active ?? true,
+                        label_barcode: row.label_barcode?.trim() || null,
+                    },
+                    select: { id: true },
+                });
+                keptIds.push(created.id);
+            }
+        }
+
+        // Unlink children removed from the editor (keep the SKU; stop nesting under parent).
+        await prisma.product.updateMany({
+            where: {
+                parent_id: parentId,
+                ...(keptIds.length ? { id: { notIn: keptIds } } : {}),
+            },
+            data: {
+                parent_id: null,
+                variant_label: null,
+                variant_option: null,
+                display_on_website: true,
+            },
+        });
+
+        return this.getProductById(parentId);
     }
 
     /** Manual price edits plus purchase cost history (newest first). */
@@ -1344,7 +1536,8 @@ export class ProductService {
      */
     async getPosCatalog({ branch_id }: { branch_id?: string } = {}) {
         const rows = await prisma.product.findMany({
-            where: { is_active: true, display_on_pos: true },
+            // Sellable SKUs only — variant parents are website shells, not till items.
+            where: { is_active: true, display_on_pos: true, is_variant_parent: false },
             orderBy: { name: 'asc' },
             select: {
                 id: true,
@@ -1369,6 +1562,9 @@ export class ProductService {
                 updated_at: true,
                 supplier_id: true,
                 stitch_type: true,
+                parent_id: true,
+                variant_label: true,
+                variant_option: true,
                 category: { select: { id: true, name: true } },
                 subcategory: { select: { id: true, name: true } },
                 unit: { select: { id: true, name: true } },
