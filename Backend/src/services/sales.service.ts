@@ -26,6 +26,8 @@ interface ReturnItem {
   productId: string;
   quantity: number;
   disposition?: 'RESTOCK' | 'DAMAGED' | 'UNSELLABLE';
+  /** Required when returning without an original sale (product-wise / no receipt). */
+  unitPrice?: number;
 }
 
 interface ExchangeItem {
@@ -873,14 +875,28 @@ class SaleService {
 
     return prisma.sale.findMany({
       where: {
-        original_sale_id: { not: null },
+        // Receipt-linked returns + product-wise (no original sale) RTNs.
+        OR: [
+          { original_sale_id: { not: null } },
+          {
+            original_sale_id: null,
+            status: { in: [SaleStatus.REFUNDED, SaleStatus.EXCHANGED] },
+            sale_items: {
+              some: { item_type: { in: [SaleItemType.RETURN, SaleItemType.EXCHANGE] } },
+            },
+          },
+        ],
         ...(branchId ? { branch_id: branchId } : {}),
         ...(normalizedSearch
           ? {
-              OR: [
-                { sale_number: { contains: normalizedSearch, mode: 'insensitive' } },
-                { customer: { name: { contains: normalizedSearch, mode: 'insensitive' } } },
-                { customer: { email: { contains: normalizedSearch, mode: 'insensitive' } } },
+              AND: [
+                {
+                  OR: [
+                    { sale_number: { contains: normalizedSearch, mode: 'insensitive' } },
+                    { customer: { name: { contains: normalizedSearch, mode: 'insensitive' } } },
+                    { customer: { email: { contains: normalizedSearch, mode: 'insensitive' } } },
+                  ],
+                },
               ],
             }
           : {}),
@@ -1763,7 +1779,8 @@ class SaleService {
     exchangeDiscountAmount,
     returnCreditOverride,
   }: {
-    originalSaleId: string;
+    /** Omit / null for product-wise return or exchange with no receipt. */
+    originalSaleId?: string | null;
     branchId?: string | null;
     customerId?: string;
     returnedItems: ReturnItem[];
@@ -1784,40 +1801,79 @@ class SaleService {
 
     const isExchange = exchangedItems.length > 0;
     const resolvedType = transactionType || (isExchange ? 'EXCHANGE' : 'RETURN');
+    const noReceipt = !originalSaleId;
 
     const uniqueProductIds = [...new Set([
       ...returnedItems.map((item) => item.productId),
       ...exchangedItems.map((item) => item.productId),
     ])];
     const uniqueExchangeProductIds = [...new Set(exchangedItems.map((item) => item.productId))];
+    const uniqueReturnProductIds = [...new Set(returnedItems.map((item) => item.productId))];
 
-    const originalSale = await prisma.sale.findUnique({
-      where: { id: originalSaleId },
-      include: {
-        sale_items: { where: { item_type: SaleItemType.ORIGINAL } },
-      },
-    });
-    if (!originalSale) throw new AppError(400, 'Original sale not found');
+    const originalSale = noReceipt
+      ? null
+      : await prisma.sale.findUnique({
+          where: { id: originalSaleId! },
+          include: {
+            sale_items: { where: { item_type: SaleItemType.ORIGINAL } },
+          },
+        });
+    if (!noReceipt && !originalSale) throw new AppError(400, 'Original sale not found');
 
     const costProducts = await prisma.product.findMany({
       where: { id: { in: uniqueProductIds } },
-      select: { id: true, purchase_rate: true },
+      select: {
+        id: true,
+        purchase_rate: true,
+        sales_rate_inc_dis_and_tax: true,
+        sales_rate_exc_dis_and_tax: true,
+      },
     });
     const productCostOf = new Map(
       costProducts.map((p) => [p.id, Number(p.purchase_rate) || 0]),
     );
+    const productSalePriceOf = new Map(
+      costProducts.map((p) => [
+        p.id,
+        Number(p.sales_rate_inc_dis_and_tax) ||
+          Number(p.sales_rate_exc_dis_and_tax) ||
+          Number(p.purchase_rate) ||
+          0,
+      ]),
+    );
 
-    if (originalSale.status === SaleStatus.CANCELLED) {
+    if (originalSale?.status === SaleStatus.CANCELLED) {
       throw new AppError(400, 'Cancelled sales cannot be returned');
     }
-    if (originalSale.status === SaleStatus.PENDING) {
+    if (originalSale?.status === SaleStatus.PENDING) {
       throw new AppError(400, 'Pending sales cannot be returned');
     }
 
-    const alreadyReturned = await this.getAlreadyReturnedQuantities(originalSaleId);
+    if (noReceipt) {
+      const missingReturnProducts = uniqueReturnProductIds.filter(
+        (id) => !productSalePriceOf.has(id),
+      );
+      if (missingReturnProducts.length > 0) {
+        throw new AppError(400, `Products not found: ${missingReturnProducts.join(', ')}`);
+      }
+      for (const ret of returnedItems) {
+        const price =
+          ret.unitPrice != null && !Number.isNaN(Number(ret.unitPrice))
+            ? Number(ret.unitPrice)
+            : productSalePriceOf.get(ret.productId);
+        if (price == null || price < 0 || Number.isNaN(price)) {
+          throw new AppError(400, `Enter a refund price for product ${ret.productId}`);
+        }
+        ret.unitPrice = price;
+      }
+    }
+
+    const alreadyReturned = noReceipt
+      ? new Map<string, number>()
+      : await this.getAlreadyReturnedQuantities(originalSaleId!);
 
     const resolvedBranchId: string | null =
-      (branchId && branchId.trim()) || originalSale.branch_id || null;
+      (branchId && branchId.trim()) || originalSale?.branch_id || null;
     if (!resolvedBranchId) {
       throw new AppError(
         400,
@@ -1866,19 +1922,21 @@ class SaleService {
       throw new AppError(400, `Products not found: ${missingExchangeProductIds.join(', ')}`);
     }
 
-    for (const ret of returnedItems) {
-      const originalItem = originalSale.sale_items.find((item) => item.product_id === ret.productId);
-      if (!originalItem) {
-        throw new AppError(400, `Product ${ret.productId} not found in original sale`);
-      }
-      const purchased = originalItem.quantity.toNumber();
-      const prior = alreadyReturned.get(ret.productId) || 0;
-      const remaining = purchased - prior;
-      if (ret.quantity > remaining) {
-        throw new AppError(
-          400,
-          `Return quantity (${ret.quantity}) exceeds remaining returnable quantity (${remaining}) for this product`,
-        );
+    if (!noReceipt && originalSale) {
+      for (const ret of returnedItems) {
+        const originalItem = originalSale.sale_items.find((item) => item.product_id === ret.productId);
+        if (!originalItem) {
+          throw new AppError(400, `Product ${ret.productId} not found in original sale`);
+        }
+        const purchased = originalItem.quantity.toNumber();
+        const prior = alreadyReturned.get(ret.productId) || 0;
+        const remaining = purchased - prior;
+        if (ret.quantity > remaining) {
+          throw new AppError(
+            400,
+            `Return quantity (${ret.quantity}) exceeds remaining returnable quantity (${remaining}) for this product`,
+          );
+        }
       }
     }
 
@@ -1943,32 +2001,43 @@ class SaleService {
     // refund reflects what the customer actually paid, not the pre-discount
     // line totals. e.g. sold Rs 430 of goods with a Rs 30 order discount ->
     // customer paid Rs 400, so a full return must refund Rs 400 (not Rs 430).
-    let originalNetSubtotal = new Prisma.Decimal(originalSale.subtotal || 0);
-    if (!originalNetSubtotal.greaterThan(0)) {
-      originalNetSubtotal = originalSale.sale_items.reduce(
-        (sum, item) => sum.plus(new Prisma.Decimal(item.line_total)),
-        new Prisma.Decimal(0),
-      );
-    }
-    const paidFactor = computeOriginalSalePaidFactor(originalSale);
+    const paidFactor = originalSale ? computeOriginalSalePaidFactor(originalSale) : 1;
     const discountFactor = new Prisma.Decimal(paidFactor);
 
     for (const ret of returnedItems) {
-      const originalItem = originalSale.sale_items.find((item) => item.product_id === ret.productId);
-      if (!originalItem) {
-        throw new AppError(400, `Product ${ret.productId} not in original sale`);
-      }
-
       const disposition = ret.disposition || 'RESTOCK';
       itemDispositions[ret.productId] = disposition;
 
       const returnQuantity = new Prisma.Decimal(ret.quantity);
-      // Effective per-unit price the customer actually paid: the original line
-      // net (after any per-line discount) prorated for the order-level discount.
-      const originalQty = new Prisma.Decimal(originalItem.quantity);
-      const perUnitPaid = originalQty.greaterThan(0)
-        ? new Prisma.Decimal(originalItem.line_total).div(originalQty).mul(discountFactor)
-        : new Prisma.Decimal(originalItem.unit_price).mul(discountFactor);
+      let perUnitPaid: Prisma.Decimal;
+      let unitCost: Prisma.Decimal;
+      let taxRate = new Prisma.Decimal(0);
+      let discountRate = new Prisma.Decimal(0);
+      let refSaleItemId: string | undefined;
+
+      if (noReceipt || !originalSale) {
+        perUnitPaid = new Prisma.Decimal(Number(ret.unitPrice) || 0);
+        unitCost = new Prisma.Decimal(productCostOf.get(ret.productId) ?? 0);
+      } else {
+        const originalItem = originalSale.sale_items.find((item) => item.product_id === ret.productId);
+        if (!originalItem) {
+          throw new AppError(400, `Product ${ret.productId} not in original sale`);
+        }
+        const originalQty = new Prisma.Decimal(originalItem.quantity);
+        perUnitPaid = originalQty.greaterThan(0)
+          ? new Prisma.Decimal(originalItem.line_total).div(originalQty).mul(discountFactor)
+          : new Prisma.Decimal(originalItem.unit_price).mul(discountFactor);
+        unitCost = new Prisma.Decimal(
+          lineUnitCost({
+            unit_cost: originalItem.unit_cost,
+            product: { purchase_rate: productCostOf.get(ret.productId) ?? 0 },
+          }),
+        );
+        taxRate = originalItem.tax_rate;
+        discountRate = originalItem.discount_rate;
+        refSaleItemId = originalItem.id;
+      }
+
       const lineTotal = perUnitPaid.mul(returnQuantity).mul(-1);
       total = total.plus(lineTotal);
       returnValue = returnValue.plus(lineTotal.abs());
@@ -1979,7 +2048,9 @@ class SaleService {
           change: returnQuantity,
           movementType: StockMovementType.RETURN,
           referenceType: resolvedType === 'EXCHANGE' ? 'exchange' : 'return',
-          notes: `Returned by customer (${disposition.toLowerCase()})`,
+          notes: noReceipt
+            ? `Returned by customer — no receipt (${disposition.toLowerCase()})`
+            : `Returned by customer (${disposition.toLowerCase()})`,
         });
       }
 
@@ -1987,20 +2058,14 @@ class SaleService {
         product_id: ret.productId,
         quantity: returnQuantity.mul(-1),
         unit_price: perUnitPaid,
-        // Reverse the same cost frozen on the original sale line (not today's rate).
-        unit_cost: new Prisma.Decimal(
-          lineUnitCost({
-            unit_cost: originalItem.unit_cost,
-            product: { purchase_rate: productCostOf.get(ret.productId) ?? 0 },
-          }),
-        ),
-        tax_rate: originalItem.tax_rate,
-        discount_rate: originalItem.discount_rate,
+        unit_cost: unitCost,
+        tax_rate: taxRate,
+        discount_rate: discountRate,
         tax_amount: new Prisma.Decimal(0),
         discount_amount: new Prisma.Decimal(0),
         line_total: lineTotal,
         item_type: SaleItemType.RETURN,
-        ref_sale_item_id: originalItem.id,
+        ...(refSaleItemId ? { ref_sale_item_id: refSaleItemId } : {}),
       });
     }
 
@@ -2059,6 +2124,12 @@ class SaleService {
       const targetCredit = new Prisma.Decimal(Math.max(0, returnCreditOverride));
       let grossReturnList = new Prisma.Decimal(0);
       for (const ret of returnedItems) {
+        if (noReceipt || !originalSale) {
+          grossReturnList = grossReturnList.plus(
+            new Prisma.Decimal(Number(ret.unitPrice) || 0).mul(ret.quantity),
+          );
+          continue;
+        }
         const originalItem = originalSale.sale_items.find((item) => item.product_id === ret.productId);
         if (!originalItem) continue;
         const originalQty = new Prisma.Decimal(originalItem.quantity);
@@ -2105,19 +2176,21 @@ class SaleService {
     const balanceDue = total.toNumber();
     const inferredScope =
       returnScope ||
-      (returnedItems.every((ret) => {
-        const originalItem = originalSale.sale_items.find((i) => i.product_id === ret.productId);
-        if (!originalItem) return false;
-        const prior = alreadyReturned.get(ret.productId) || 0;
-        return ret.quantity >= originalItem.quantity.toNumber() - prior;
-      }) &&
-      originalSale.sale_items.every((orig) => {
-        const retQty = returnedItems.find((r) => r.productId === orig.product_id)?.quantity || 0;
-        const prior = alreadyReturned.get(orig.product_id) || 0;
-        return retQty >= orig.quantity.toNumber() - prior;
-      })
-        ? 'FULL'
-        : 'PARTIAL');
+      (noReceipt || !originalSale
+        ? 'PARTIAL'
+        : returnedItems.every((ret) => {
+              const originalItem = originalSale.sale_items.find((i) => i.product_id === ret.productId);
+              if (!originalItem) return false;
+              const prior = alreadyReturned.get(ret.productId) || 0;
+              return ret.quantity >= originalItem.quantity.toNumber() - prior;
+            }) &&
+            originalSale.sale_items.every((orig) => {
+              const retQty = returnedItems.find((r) => r.productId === orig.product_id)?.quantity || 0;
+              const prior = alreadyReturned.get(orig.product_id) || 0;
+              return retQty >= orig.quantity.toNumber() - prior;
+            })
+          ? 'FULL'
+          : 'PARTIAL');
 
     const mapRefundMethod = (method?: string): PaymentMethod => {
       switch (method) {
@@ -2130,9 +2203,9 @@ class SaleService {
         case 'store_credit':
           return PaymentMethod.CREDIT;
         case 'original_payment':
-          return originalSale.payment_method;
+          return originalSale?.payment_method || PaymentMethod.CASH;
         case 'no_refund':
-          return originalSale.payment_method;
+          return originalSale?.payment_method || PaymentMethod.CASH;
         default:
           return PaymentMethod.CASH;
       }
@@ -2141,6 +2214,7 @@ class SaleService {
     const meta = {
       transactionType: resolvedType,
       returnScope: inferredScope,
+      receiptMode: noReceipt ? 'NO_RECEIPT' : 'RECEIPT',
       returnReason: returnReason || null,
       refundMethod: refundMethod || null,
       exchangeBalanceAction: exchangeBalanceAction || null,
@@ -2162,15 +2236,18 @@ class SaleService {
 
     const returnNumber = await allocateSaleNumber('RTN');
     const returnSaleDate = await this.resolveReturnSaleDate(resolvedBranchId);
+    const returnSaleId = crypto.randomUUID();
+    const movementReferenceId = originalSaleId || returnSaleId;
 
     const ops: Prisma.PrismaPromise<any>[] = [];
     ops.push(
       prisma.sale.create({
         data: {
+          id: returnSaleId,
           sale_number: returnNumber,
           branch_id: resolvedBranchId,
-          customer_id: customerId || originalSale.customer_id,
-          original_sale_id: originalSaleId,
+          customer_id: customerId || originalSale?.customer_id || null,
+          original_sale_id: originalSaleId || null,
           notes: structuredNotes,
           subtotal: total,
           total_amount: total,
@@ -2179,7 +2256,7 @@ class SaleService {
           payment_status: 'PAID',
           status: childStatus,
           created_by: createdBy,
-          salesperson_id: originalSale.salesperson_id ?? null,
+          salesperson_id: originalSale?.salesperson_id ?? null,
           sale_date: returnSaleDate,
           sale_items: {
             create: saleItems,
@@ -2193,29 +2270,31 @@ class SaleService {
       }),
     );
 
-    let allFullyReturned = true;
-    for (const orig of originalSale.sale_items) {
-      const retThisTxn =
-        returnedItems.find((r) => r.productId === orig.product_id)?.quantity || 0;
-      const prior = alreadyReturned.get(orig.product_id) || 0;
-      if (prior + retThisTxn < orig.quantity.toNumber()) {
-        allFullyReturned = false;
-        break;
+    if (originalSale && originalSaleId) {
+      let allFullyReturned = true;
+      for (const orig of originalSale.sale_items) {
+        const retThisTxn =
+          returnedItems.find((r) => r.productId === orig.product_id)?.quantity || 0;
+        const prior = alreadyReturned.get(orig.product_id) || 0;
+        if (prior + retThisTxn < orig.quantity.toNumber()) {
+          allFullyReturned = false;
+          break;
+        }
       }
+
+      const originalNewStatus = allFullyReturned
+        ? resolvedType === 'EXCHANGE'
+          ? SaleStatus.EXCHANGED
+          : SaleStatus.REFUNDED
+        : SaleStatus.COMPLETED;
+
+      ops.push(
+        prisma.sale.update({
+          where: { id: originalSaleId },
+          data: { status: originalNewStatus },
+        }),
+      );
     }
-
-    const originalNewStatus = allFullyReturned
-      ? resolvedType === 'EXCHANGE'
-        ? SaleStatus.EXCHANGED
-        : SaleStatus.REFUNDED
-      : SaleStatus.COMPLETED;
-
-    ops.push(
-      prisma.sale.update({
-        where: { id: originalSaleId },
-        data: { status: originalNewStatus },
-      }),
-    );
 
     for (const [productId, quantityChange] of stockNetChanges.entries()) {
       if (quantityChange.isZero()) continue;
@@ -2251,7 +2330,7 @@ class SaleService {
             product_id: movement.product_id,
             branch_id: resolvedBranchId,
             movement_type: movement.movement_type,
-            reference_id: originalSaleId,
+            reference_id: movementReferenceId,
             reference_type: movement.reference_type,
             quantity_change: movement.quantity_change,
             previous_qty: movement.previous_qty,
@@ -2267,10 +2346,14 @@ class SaleService {
     const created = sale as Prisma.SaleGetPayload<{
       include: { sale_items: { include: { product: true } }; customer: true };
     }>;
-    const refundValue = created.sale_items
-      .filter((it) => it.item_type === 'RETURN')
-      .reduce((t, it) => t + Math.abs(Number(it.line_total)), 0);
-    await loyaltyService.clawbackForReturn(originalSaleId, created.id, refundValue, createdBy).catch(() => undefined);
+    if (originalSaleId) {
+      const refundValue = created.sale_items
+        .filter((it) => it.item_type === 'RETURN')
+        .reduce((t, it) => t + Math.abs(Number(it.line_total)), 0);
+      await loyaltyService
+        .clawbackForReturn(originalSaleId, created.id, refundValue, createdBy)
+        .catch(() => undefined);
+    }
 
     await saleAccountingService.postForSale(created.id, { userId: createdBy }).catch((err) => {
       console.error('[sale-accounting] post return failed', created.sale_number, err);

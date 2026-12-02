@@ -168,6 +168,48 @@ const refundSaleController = asyncHandler(async (req: Request, res: Response) =>
     new ApiResponse(sale, "Sale refunded/exchanged successfully").send(res);
 });
 
+/** Product-wise return/exchange with no receipt / sale id. */
+const productReturnController = asyncHandler(async (req: Request, res: Response) => {
+    const {
+        customerId,
+        returnedItems = [],
+        exchangedItems = [],
+        notes,
+        branchId: bodyBranchId,
+        transactionType,
+        returnScope,
+        returnReason,
+        refundMethod,
+        exchangeBalanceAction,
+        exchangeDiscountAmount,
+        returnCreditOverride,
+    } = req.body;
+    const createdBy = req.user!.id;
+    const branchId: string | undefined =
+        (typeof bodyBranchId === 'string' && bodyBranchId) ||
+        req.user?.branch_id ||
+        undefined;
+
+    const sale = await saleService.createExchangeOrReturnSale({
+        originalSaleId: null,
+        branchId,
+        customerId,
+        returnedItems,
+        exchangedItems,
+        notes,
+        createdBy,
+        transactionType,
+        returnScope: returnScope || 'PARTIAL',
+        returnReason,
+        refundMethod,
+        exchangeBalanceAction,
+        exchangeDiscountAmount,
+        returnCreditOverride,
+    });
+
+    new ApiResponse(sale, "Product return/exchange completed successfully").send(res);
+});
+
 const getReturnTransactionsController = asyncHandler(async (req: Request, res: Response) => {
     const branchId = resolveBranchId(req);
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
@@ -284,6 +326,7 @@ export {
     getSaleByIdController,
     createSaleController,
     refundSaleController,
+    productReturnController,
     getTodaySalesController,
     getRecentSaleItemProductNameAndPrice,
     getHoldSalesController,

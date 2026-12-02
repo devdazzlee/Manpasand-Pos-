@@ -75,6 +75,7 @@ const refundSaleSchema = z.object({
                     productId: z.string().min(1, "Product ID is required"),
                     quantity: z.number().positive("Quantity must be positive"),
                     disposition: dispositionSchema.optional().default("RESTOCK"),
+                    unitPrice: z.number().nonnegative("Unit price must be non-negative").optional(),
                 })
             )
             .optional()
@@ -109,4 +110,57 @@ const refundSaleSchema = z.object({
     }),
 });
 
-export { createSaleSchema, refundSaleSchema };
+/** Product-wise return/exchange with no original sale / receipt. */
+const productReturnSchema = z.object({
+    body: z.object({
+        customerId: z.string().optional(),
+        branchId: z.string().min(1, "Branch is required").optional(),
+        transactionType: z.enum(["RETURN", "EXCHANGE"]).optional(),
+        returnScope: z.enum(["FULL", "PARTIAL"]).optional(),
+        returnReason: returnReasonSchema.optional(),
+        refundMethod: refundMethodSchema.optional(),
+        exchangeBalanceAction: z.enum(["collect", "refund", "store_credit"]).optional(),
+        exchangeDiscountAmount: z.number().nonnegative().optional(),
+        returnCreditOverride: z.number().nonnegative().optional(),
+        returnedItems: z
+            .array(
+                z.object({
+                    productId: z.string().min(1, "Product ID is required"),
+                    quantity: z.number().positive("Quantity must be positive"),
+                    disposition: dispositionSchema.optional().default("RESTOCK"),
+                    unitPrice: z.number().nonnegative("Unit price must be non-negative").optional(),
+                })
+            )
+            .optional()
+            .default([]),
+        exchangedItems: z
+            .array(
+                z.object({
+                    productId: z.string().min(1, "Product ID is required"),
+                    quantity: z.number().positive("Quantity must be positive"),
+                    price: z.number().nonnegative("Price must be non-negative"),
+                    listPrice: z.number().nonnegative("List price must be non-negative").optional(),
+                    discountAmount: z.number().nonnegative("Discount must be non-negative").optional(),
+                })
+            )
+            .optional()
+            .default([]),
+        notes: z.string().optional(),
+    }).refine((data) => {
+        return data.returnedItems.length > 0 || data.exchangedItems.length > 0;
+    }, {
+        message: "At least one item must be returned or exchanged",
+        path: ["returnedItems"],
+    }).refine((data) => {
+        const isExchange = data.exchangedItems.length > 0;
+        if (!isExchange && !data.refundMethod) {
+            return false;
+        }
+        return true;
+    }, {
+        message: "Refund method is required for returns",
+        path: ["refundMethod"],
+    }),
+});
+
+export { createSaleSchema, refundSaleSchema, productReturnSchema };

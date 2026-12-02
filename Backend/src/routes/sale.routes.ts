@@ -11,6 +11,7 @@ import {
     getSaleByIdController,
     createSaleController,
     refundSaleController,
+    productReturnController,
     getTodaySalesController,
     getRecentSaleItemProductNameAndPrice,
     getHoldSalesController,
@@ -21,7 +22,7 @@ import {
     updateSaleController,
     deleteSaleController,
 } from "../controllers/sale.controller";
-import { createSaleSchema, refundSaleSchema } from "../validations/sale.validation";
+import { createSaleSchema, refundSaleSchema, productReturnSchema } from "../validations/sale.validation";
 import { PromotionService } from "../services/promotion.service";
 import { loyaltySettings } from "../services/loyalty.service";
 import { resolveBranchId } from "../utils/resolveBranchId";
@@ -87,6 +88,7 @@ router.get("/return-transactions", getReturnTransactionsController);
 router.get("/", getSalesController);
 router.get("/:saleId", getSaleByIdController);
 router.post("/", validate(createSaleSchema), requirePermission(saleCheckoutPermissions), createSaleController);
+router.post("/product-return", validate(productReturnSchema), requirePermission("sales.refund"), productReturnController);
 router.patch("/:saleId/refund", validate(refundSaleSchema), requirePermission("sales.refund"), refundSaleController);
 router.patch("/:saleId/cancel", requirePermission("sales.void"), cancelSaleController);
 router.patch("/:saleId", requirePermission("sales.edit"), updateSaleController);

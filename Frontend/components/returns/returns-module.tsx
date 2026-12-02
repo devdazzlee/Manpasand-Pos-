@@ -138,6 +138,8 @@ interface ReturnItem {
   }>
 }
 
+type ProcessMode = "RECEIPT" | "PRODUCT"
+
 interface NewReturn {
   saleId: string
   customerId?: string
@@ -147,6 +149,7 @@ interface NewReturn {
     productId: string
     quantity: number
     disposition?: InventoryDisposition
+    unitPrice?: number
   }>
   exchangedItems: Array<{
     productId: string
@@ -156,6 +159,20 @@ interface NewReturn {
     discountAmount?: number
   }>
   notes: string
+}
+
+const PRODUCT_MODE_MAX_QTY = 99999
+
+const resolveSessionBranchId = (): string | undefined => {
+  if (typeof window === "undefined") return undefined
+  const branchStr = localStorage.getItem("branch")
+  if (!branchStr || branchStr === "Not Found") return undefined
+  try {
+    const parsed = JSON.parse(branchStr)
+    return parsed?.id || undefined
+  } catch {
+    return branchStr || undefined
+  }
 }
 
 interface ReturnedItemPayload {
@@ -537,6 +554,11 @@ export function ReturnsModule({
   const exchangeProductSearchRef = useRef<HTMLInputElement | null>(null)
 
   const [isProcessOpen, setIsProcessOpen] = useState(false)
+  /** With receipt (sale id) vs product-wise (no receipt). */
+  const [processMode, setProcessMode] = useState<ProcessMode>("RECEIPT")
+  const [returnProductSearch, setReturnProductSearch] = useState("")
+  const [returnCategoryFilter, setReturnCategoryFilter] = useState("all")
+  const returnProductSearchRef = useRef<HTMLInputElement | null>(null)
   const [saleDropdownOpen, setSaleDropdownOpen] = useState(false)
   const [selectedReturn, setSelectedReturn] = useState<ReturnItem | null>(null)
   const [isViewOpen, setIsViewOpen] = useState(false)
@@ -778,12 +800,17 @@ export function ReturnsModule({
 
   // Re-fetch exchange catalog when search changes (server search covers full inventory)
   useEffect(() => {
-    if (moduleTab !== "exchanges") return
+    if (!isProcessOpen) return
+    if (moduleTab !== "exchanges" && processMode !== "PRODUCT") return
+    const search =
+      processMode === "PRODUCT" && moduleTab !== "exchanges"
+        ? returnProductSearch
+        : exchangeProductSearch
     const t = window.setTimeout(() => {
-      void fetchProducts(exchangeProductSearch)
+      void fetchProducts(search)
     }, 300)
     return () => window.clearTimeout(t)
-  }, [exchangeProductSearch, moduleTab])
+  }, [exchangeProductSearch, returnProductSearch, moduleTab, isProcessOpen, processMode])
 
   useEffect(() => {
     if (!isProcessOpen) {
@@ -792,6 +819,9 @@ export function ReturnsModule({
       setSaleDropdownOpen(false)
       setExchangeProductSearch("")
       setExchangeCategoryFilter("all")
+      setReturnProductSearch("")
+      setReturnCategoryFilter("all")
+      setProcessMode("RECEIPT")
       setExchangeItems([])
       setExchangeOrderDiscountInput("")
       setAdjustReturnCredit(false)
@@ -821,6 +851,9 @@ export function ReturnsModule({
         ...prev,
         returnType: moduleTab === "exchanges" ? "EXCHANGE" : "REFUND",
       }))
+      if (processMode === "PRODUCT") {
+        void fetchProducts("")
+      }
     }
   }, [isProcessOpen, moduleTab])
 
@@ -1259,12 +1292,35 @@ export function ReturnsModule({
     return list
   }, [products, exchangeProductSearch, exchangeCategoryFilter])
 
+  const filteredReturnCatalogProducts = useMemo(() => {
+    let list = products
+    if (returnCategoryFilter !== "all") {
+      list = list.filter(
+        (product) => getProductCategoryKey(product) === returnCategoryFilter,
+      )
+    }
+    const searchLower = returnProductSearch.trim().toLowerCase()
+    if (searchLower) {
+      list = list.filter((product) => productMatchesSearch(product, searchLower))
+    }
+    return list
+  }, [products, returnProductSearch, returnCategoryFilter])
+
   const handleExchangeSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== "Enter") return
     event.preventDefault()
     const firstMatch = filteredExchangeProducts[0]
     if (firstMatch) {
       handleExchangeProductSelect(firstMatch.id)
+    }
+  }
+
+  const handleReturnCatalogSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return
+    event.preventDefault()
+    const firstMatch = filteredReturnCatalogProducts[0]
+    if (firstMatch) {
+      handleManualReturnProductSelect(firstMatch.id)
     }
   }
 
@@ -1277,8 +1333,12 @@ export function ReturnsModule({
     // the user fixes them.
     const nextErrors: typeof formErrors = {}
 
-    if (!newReturn.saleId) {
+    if (processMode === "RECEIPT" && !newReturn.saleId) {
       nextErrors.sale = "Please select a sale."
+    }
+
+    if (processMode === "PRODUCT" && !resolveSessionBranchId()) {
+      nextErrors.sale = "Your account has no branch assigned. Ask the owner to assign one."
     }
 
     if (newReturn.returnType === "REFUND" && !newReturn.refundMethod) {
@@ -1298,8 +1358,13 @@ export function ReturnsModule({
       nextErrors.items = "Please select at least one item to return or exchange."
     }
 
+    if (processMode === "PRODUCT" && validReturnedItems.length === 0) {
+      nextErrors.items = "Please select at least one product to return."
+    }
+
     const hasInvalidQuantity = selectedReturnItems.some((item) => {
       if (!item.selected || item.returnQuantity <= 0) return false
+      if (processMode === "PRODUCT") return item.returnQuantity <= 0
       return !validateReturnQuantity(
         item.returnQuantity,
         item.remainingQuantity,
@@ -1492,8 +1557,94 @@ export function ReturnsModule({
           productId: i.productId,
           quantity: i.returnQuantity,
           disposition: i.disposition,
+          ...(processMode === "PRODUCT" ? { unitPrice: i.unitPrice } : {}),
         })),
     }))
+  }
+
+  const handleManualReturnProductSelect = (productId: string) => {
+    const product = products.find((p) => p.id === productId)
+    if (!product) return
+    const unitPrice = getProductSalePrice(product)
+
+    setSelectedReturnItems((prev) => {
+      const existing = prev.find((item) => item.productId === productId)
+      const updated = existing
+        ? prev.map((item) =>
+            item.productId === productId
+              ? {
+                  ...item,
+                  returnQuantity: Number((item.returnQuantity + 1).toFixed(3)),
+                  selected: true,
+                }
+              : item,
+          )
+        : [
+            ...prev,
+            {
+              productId: product.id,
+              productName: product.name,
+              sku: product.sku,
+              originalQuantity: 0,
+              remainingQuantity: PRODUCT_MODE_MAX_QTY,
+              returnQuantity: 1,
+              selected: true,
+              unitPrice,
+              disposition: "RESTOCK" as InventoryDisposition,
+            },
+          ]
+      syncReturnedItemsToForm(updated)
+      return updated
+    })
+  }
+
+  const handleManualReturnUnitPriceChange = (productId: string, raw: string) => {
+    const parsed = raw.trim() === "" ? 0 : Number(raw)
+    const unitPrice = Number.isFinite(parsed) ? Math.max(0, parsed) : 0
+    setSelectedReturnItems((prev) => {
+      const updated = prev.map((item) =>
+        item.productId === productId ? { ...item, unitPrice } : item,
+      )
+      syncReturnedItemsToForm(updated)
+      return updated
+    })
+  }
+
+  const removeManualReturnItem = (productId: string) => {
+    setSelectedReturnItems((prev) => {
+      const updated = prev.filter((item) => item.productId !== productId)
+      syncReturnedItemsToForm(updated)
+      return updated
+    })
+    setReturnQuantityInputs((prev) => {
+      const { [productId]: _drop, ...rest } = prev
+      return rest
+    })
+  }
+
+  const switchProcessMode = (mode: ProcessMode) => {
+    if (mode === processMode) return
+    setProcessMode(mode)
+    setFormErrors({})
+    setSelectedSale(null)
+    setSelectedReturnItems([])
+    setReturnQuantityInputs({})
+    setExchangeItems([])
+    setSaleSearch("")
+    setSaleDropdownOpen(false)
+    setReturnProductSearch("")
+    setExchangeProductSearch("")
+    setReturnScope(mode === "PRODUCT" ? "PARTIAL" : "FULL")
+    setNewReturn((prev) => ({
+      ...prev,
+      saleId: "",
+      returnedItems: [],
+      exchangedItems: [],
+      refundMethod: mode === "PRODUCT" && prev.refundMethod === "original_payment" ? "cash" : prev.refundMethod,
+    }))
+    if (mode === "PRODUCT") {
+      void fetchProducts("")
+    }
   }
 
   const getReturnQtyStep = (quantity: number) =>
@@ -1508,7 +1659,9 @@ export function ReturnsModule({
     if (parsed === null) {
       const trimmed = rawValue.trim()
       if (trimmed === "" || trimmed === "0" || trimmed === ".") {
-        if (returnScope === "PARTIAL") {
+        if (processMode === "PRODUCT") {
+          removeManualReturnItem(productId)
+        } else if (returnScope === "PARTIAL") {
           handleReturnItemToggle(productId, false)
         }
       }
@@ -1765,17 +1918,21 @@ export function ReturnsModule({
   }, [selectedReturn])
 
   const paymentSettlement = useMemo(() => {
-    if (!selectedSale) return null
+    if (processMode === "RECEIPT" && !selectedSale) return null
     return computePaymentSettlement({
       transactionType: newReturn.returnType === "EXCHANGE" ? "EXCHANGE" : "RETURN",
-      returnScope,
-      originalOrderAmount: Math.abs(Number(selectedSale.total_amount)),
+      returnScope: processMode === "PRODUCT" ? "PARTIAL" : returnScope,
+      originalOrderAmount:
+        processMode === "PRODUCT"
+          ? returnRefundGross
+          : Math.abs(Number(selectedSale?.total_amount || 0)),
       returnedItemsValue: effectiveReturnCredit,
       returnedItemsGrossValue: returnRefundGross,
       replacementItemsValue: exchangeNetTotal,
       replacementItemsGrossValue: exchangeSubtotal,
     })
   }, [
+    processMode,
     selectedSale,
     newReturn.returnType,
     returnScope,
@@ -1805,14 +1962,18 @@ export function ReturnsModule({
       const validReturnedItems = newReturn.returnedItems.filter((item) => item.quantity > 0)
       const payload: Record<string, unknown> = {
         transactionType: newReturn.returnType === "EXCHANGE" ? "EXCHANGE" : "RETURN",
-        returnScope,
-        returnedItems: validReturnedItems.map((item) => ({
-          productId: item.productId,
-          quantity: Number(item.quantity),
-          disposition:
-            selectedReturnItems.find((s) => s.productId === item.productId)?.disposition ||
-            "RESTOCK",
-        })),
+        returnScope: processMode === "PRODUCT" ? "PARTIAL" : returnScope,
+        returnedItems: validReturnedItems.map((item) => {
+          const selected = selectedReturnItems.find((s) => s.productId === item.productId)
+          return {
+            productId: item.productId,
+            quantity: Number(item.quantity),
+            disposition: selected?.disposition || "RESTOCK",
+            ...(processMode === "PRODUCT"
+              ? { unitPrice: Number(selected?.unitPrice ?? item.unitPrice ?? 0) }
+              : {}),
+          }
+        }),
         notes: newReturn.notes || "",
       }
 
@@ -1843,7 +2004,15 @@ export function ReturnsModule({
         payload.customerId = newReturn.customerId
       }
 
-      const response = await apiClient.patch(`/sale/${newReturn.saleId}/refund`, payload)
+      const branchId = resolveSessionBranchId()
+      if (processMode === "PRODUCT" && branchId) {
+        payload.branchId = branchId
+      }
+
+      const response =
+        processMode === "PRODUCT"
+          ? await apiClient.post("/sale/product-return", payload)
+          : await apiClient.patch(`/sale/${newReturn.saleId}/refund`, payload)
       const createdReturn = response.data?.data ?? response.data
 
       const isExchange = newReturn.returnType === "EXCHANGE"
@@ -2173,8 +2342,8 @@ export function ReturnsModule({
             title={newReturn.returnType === "EXCHANGE" ? "Process Exchange" : "Process Return"}
             description={
               newReturn.returnType === "EXCHANGE"
-                ? "Return selected items and issue replacement products. Price difference is calculated automatically."
-                : "Return items from an original sale and issue a refund."
+                ? "Return products with a sale ID, or pick products directly when there is no receipt."
+                : "Return from an original sale ID, or pick products directly when there is no receipt."
             }
             actions={
               <Button
@@ -2188,6 +2357,25 @@ export function ReturnsModule({
             }
           />
             <div className="space-y-4 min-w-0">
+              <div className="space-y-2">
+                <Label>How are you processing this?</Label>
+                <Tabs
+                  value={processMode}
+                  onValueChange={(value) => switchProcessMode(value as ProcessMode)}
+                  className="w-full"
+                >
+                  <TabsList className="grid h-auto min-h-10 w-full grid-cols-2 gap-1 p-1">
+                    <TabsTrigger value="RECEIPT" className="w-full whitespace-normal px-2 py-2 text-xs sm:text-sm">
+                      With sale / receipt ID
+                    </TabsTrigger>
+                    <TabsTrigger value="PRODUCT" className="w-full whitespace-normal px-2 py-2 text-xs sm:text-sm">
+                      By product (no ID)
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+
+              {processMode === "RECEIPT" ? (
               <div className="space-y-2" ref={saleDropdownRef}>
                 <Label htmlFor="sale-search">Select Sale *</Label>
                 <div className="relative">
@@ -2260,11 +2448,15 @@ export function ReturnsModule({
                     </div>
                   )}
                 </div>
+                {formErrors.sale && (
+                  <p className="text-sm text-red-600" role="alert">{formErrors.sale}</p>
+                )}
               </div>
+              ) : null}
 
               {saleDetailsLoading && <SelectedSaleDetailsSkeleton />}
 
-              {!saleDetailsLoading && selectedSale && (
+              {!saleDetailsLoading && selectedSale && processMode === "RECEIPT" && (
                 <div className="rounded-md bg-gray-50 p-4">
                   <h4 className="font-medium mb-2">Selected Sale Details</h4>
                   <div className="text-sm space-y-1">
@@ -2276,9 +2468,9 @@ export function ReturnsModule({
                 </div>
               )}
 
-              {(saleDetailsLoading || selectedSale) && (
+              {(processMode === "PRODUCT" || saleDetailsLoading || selectedSale) && (
                 <>
-              {/* Return scope */}
+              {processMode === "RECEIPT" && (
               <div className="space-y-2">
                 <Label>
                   {newReturn.returnType === "EXCHANGE" ? "Exchange type *" : "Return type *"}
@@ -2308,6 +2500,7 @@ export function ReturnsModule({
                   </TabsList>
                 </Tabs>
               </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -2353,7 +2546,10 @@ export function ReturnsModule({
                         <SelectValue placeholder="Select refund method" />
                       </SelectTrigger>
                       <SelectContent>
-                        {REFUND_METHODS.map((m) => (
+                        {(processMode === "PRODUCT"
+                          ? REFUND_METHODS.filter((m) => m.value !== "original_payment")
+                          : REFUND_METHODS
+                        ).map((m) => (
                           <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
                         ))}
                       </SelectContent>
@@ -2409,7 +2605,207 @@ export function ReturnsModule({
                 </p>
               )}
 
-              {(saleDetailsLoading || selectedSale) && (
+              {processMode === "PRODUCT" && (
+                <div className="space-y-4 rounded-lg border border-gray-200 bg-white p-3 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Package className="h-4 w-4 text-gray-500" />
+                      <Label className="text-base font-semibold">Select products to return</Label>
+                    </div>
+                    <Badge variant="secondary">{products.length} in catalog</Badge>
+                  </div>
+                  <div className="relative">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                    <Input
+                      ref={returnProductSearchRef}
+                      id="return-product-search"
+                      placeholder="Search name or SKU — Enter to add match"
+                      value={returnProductSearch}
+                      autoComplete="off"
+                      onChange={(e) => setReturnProductSearch(e.target.value)}
+                      onKeyDown={handleReturnCatalogSearchKeyDown}
+                      className="pl-9"
+                      disabled={productsLoading}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={returnCategoryFilter === "all" ? "default" : "outline"}
+                      onClick={() => setReturnCategoryFilter("all")}
+                      disabled={productsLoading}
+                    >
+                      All
+                    </Button>
+                    {exchangeCategories.map((category) => (
+                      <Button
+                        key={category.id}
+                        type="button"
+                        size="sm"
+                        variant={returnCategoryFilter === category.id ? "default" : "outline"}
+                        onClick={() => setReturnCategoryFilter(category.id)}
+                        disabled={productsLoading}
+                        className="whitespace-nowrap"
+                      >
+                        {category.name}
+                      </Button>
+                    ))}
+                  </div>
+                  {productsLoading ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+                      {Array.from({ length: 10 }).map((_, index) => (
+                        <Skeleton key={index} className="h-24 rounded-md" />
+                      ))}
+                    </div>
+                  ) : filteredReturnCatalogProducts.length === 0 ? (
+                    <div className="rounded-lg border border-dashed p-8 text-center text-sm text-gray-500">
+                      No matching products found.
+                    </div>
+                  ) : (
+                    <div className="max-h-[280px] overflow-y-auto rounded-lg border border-gray-100 p-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+                        {filteredReturnCatalogProducts.map((product) => {
+                          const selectedItem = selectedReturnItems.find(
+                            (item) => item.productId === product.id,
+                          )
+                          const price = getProductSalePrice(product)
+                          return (
+                            <button
+                              key={product.id}
+                              type="button"
+                              onClick={() => handleManualReturnProductSelect(product.id)}
+                              className={cn(
+                                "flex min-h-[5.5rem] flex-col rounded-md border p-2 text-left transition hover:border-blue-400 hover:bg-blue-50/60",
+                                selectedItem && "border-blue-500 bg-blue-50 shadow-sm",
+                              )}
+                            >
+                              <span className="text-xs font-semibold text-gray-900 leading-tight line-clamp-3">
+                                {formatProductSearchLabel(product)}
+                              </span>
+                              <span className="mt-1 text-sm font-bold text-blue-600">
+                                Rs {formatMoney(price)}
+                              </span>
+                              {selectedItem && selectedItem.returnQuantity > 0 && (
+                                <Badge className="mt-1 w-fit bg-blue-600 text-[10px] px-1.5 py-0">
+                                  Qty {selectedItem.returnQuantity}
+                                </Badge>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedReturnItems.length > 0 && (
+                    <div className="space-y-3 rounded-lg border p-4">
+                      <Label>Products being returned</Label>
+                      {selectedReturnItems.map((item) => (
+                        <div
+                          key={item.productId}
+                          className="flex flex-col gap-3 rounded border bg-gray-50/50 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="flex-1 space-y-2">
+                            <div className="font-medium">{item.productName}</div>
+                            <div className="text-sm text-gray-500">SKU: {item.sku}</div>
+                            <div className="flex flex-wrap items-end gap-3">
+                              <div className="space-y-1">
+                                <Label className="text-xs text-gray-500">Refund unit price (Rs)</Label>
+                                <Input
+                                  type="number"
+                                  inputMode="decimal"
+                                  min={0}
+                                  step="1"
+                                  className="h-8 w-28"
+                                  value={String(item.unitPrice)}
+                                  onChange={(e) =>
+                                    handleManualReturnUnitPriceChange(item.productId, e.target.value)
+                                  }
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <Label className="text-xs text-gray-500">Inventory</Label>
+                                <Select
+                                  value={item.disposition}
+                                  onValueChange={(v) =>
+                                    handleDispositionChange(
+                                      item.productId,
+                                      v as InventoryDisposition,
+                                    )
+                                  }
+                                >
+                                  <SelectTrigger className="h-8 w-40 text-xs">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {INVENTORY_DISPOSITIONS.map((d) => (
+                                      <SelectItem key={d.value} value={d.value}>
+                                        {d.label}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                const nextQty = Math.max(0, Number((item.returnQuantity - 1).toFixed(3)))
+                                if (nextQty <= 0) {
+                                  removeManualReturnItem(item.productId)
+                                  return
+                                }
+                                applyReturnQuantity(item.productId, nextQty)
+                              }}
+                            >
+                              <Minus className="w-3 h-3" />
+                            </Button>
+                            <Input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.001"
+                              min="0"
+                              value={
+                                returnQuantityInputs[item.productId] ?? String(item.returnQuantity)
+                              }
+                              onChange={(e) => {
+                                handleReturnQuantityInputChange(item.productId, e.target.value)
+                              }}
+                              onBlur={(e) => commitReturnQuantityInput(item.productId, e.target.value)}
+                              className="w-20 text-center font-medium [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                applyReturnQuantity(
+                                  item.productId,
+                                  Number((item.returnQuantity + 1).toFixed(3)),
+                                )
+                              }
+                            >
+                              <Plus className="w-3 h-3" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => removeManualReturnItem(item.productId)}
+                            >
+                              <X className="w-4 h-4" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {processMode === "RECEIPT" && (saleDetailsLoading || selectedSale) && (
                 <div className="space-y-2">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <Label>Products from original order</Label>
@@ -2698,7 +3094,8 @@ export function ReturnsModule({
               )}
 
               {/* Replacement products — card grid (Exchange only) */}
-              {newReturn.returnType === "EXCHANGE" && (saleDetailsLoading || selectedSale) && (
+              {newReturn.returnType === "EXCHANGE" &&
+                (processMode === "PRODUCT" || saleDetailsLoading || selectedSale) && (
                 <div className="space-y-4 rounded-lg border border-gray-200 bg-white p-3 sm:p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -3024,7 +3421,9 @@ export function ReturnsModule({
                 </div>
               )}
 
-              {!saleDetailsLoading && selectedSale && paymentSettlement && (
+              {!saleDetailsLoading &&
+                paymentSettlement &&
+                (processMode === "PRODUCT" || selectedSale) && (
                 <PaymentSettlementPanel
                   settlement={paymentSettlement}
                   title="Customer payment details"
@@ -3467,7 +3866,7 @@ export function ReturnsModule({
                     Receipt #{selectedReturn.sale_number}
                     {selectedReturn.original_sale_number
                       ? ` · Original sale ${selectedReturn.original_sale_number}`
-                      : ""}
+                      : " · No receipt (product return)"}
                   </AlertDescription>
                 </Alert>
               )}
