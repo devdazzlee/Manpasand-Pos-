@@ -27,7 +27,7 @@ const range = (req: Request) => {
 const DIMENSIONS: SalesDimension[] = ['category', 'subcategory', 'stitch', 'brand', 'color', 'size', 'collection', 'supplier', 'product'];
 const financial = requirePermission('reports.financial', { approvable: false });
 
-router.use(authenticate, authorize(['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER']));
+router.use(authenticate, authorize(['SUPER_ADMIN', 'ADMIN']));
 
 router.get(
   '/sales-by',

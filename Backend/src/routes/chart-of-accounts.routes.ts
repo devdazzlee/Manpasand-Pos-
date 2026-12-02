@@ -55,7 +55,7 @@ const router = Router();
 
 router.use(authenticate);
 
-const canView = authorize(['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER']);
+const canView = authorize(['SUPER_ADMIN', 'ADMIN']);
 const canManage = authorize(['SUPER_ADMIN', 'ADMIN']);
 
 // Anyone signed in can pick an expense head when raising an expense.

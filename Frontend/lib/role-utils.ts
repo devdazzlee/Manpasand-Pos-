@@ -37,6 +37,10 @@ export const isInventoryReadOnly = (role?: string | null) =>
 export const isCostHidden = (role?: string | null) =>
   role === "BRANCH_MANAGER" || role === "SUPERVISOR" || role === "CASHIER";
 
+/** Branch counter accounts — daily ops only, not monthly finance / P&L. */
+export const isBranchFrontRole = (role?: string | null) =>
+  role === "BRANCH_MANAGER" || role === "SUPERVISOR" || role === "CASHIER";
+
 export const getHideCost = () =>
   typeof window !== "undefined" && isCostHidden(localStorage.getItem("role"));
 

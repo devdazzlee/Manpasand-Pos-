@@ -121,6 +121,7 @@ const BRANCH_DENIED_PREFIXES = [
   '/balance-sheet',
   '/trial-balance',
   '/product-sales-profit',
+  '/sales-report',
   '/money-check',
   '/analytics',
 ];

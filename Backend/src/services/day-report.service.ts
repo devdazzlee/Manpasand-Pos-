@@ -43,6 +43,9 @@ export class DayReportService {
     if (!VIEWS.has(view)) throw new AppError(400, 'Invalid view');
 
     const isAdmin = ADMIN_ROLES.has(params.userRole || '');
+    const role = params.userRole || '';
+    const branchFront =
+      role === 'BRANCH_MANAGER' || role === 'SUPERVISOR' || role === 'CASHIER';
     // Admins: only filter when a branch is explicitly selected.
     // Non-admins: always scoped to their assigned branch.
     const branchId = isAdmin
@@ -52,6 +55,15 @@ export class DayReportService {
       throw new AppError(400, 'Your account is not assigned to a branch');
     }
 
+    // Branch counters: daily sales only (single calendar day — today or yesterday).
+    let from = params.from;
+    let to = params.to;
+    if (branchFront) {
+      if (!from || !to || from !== to) {
+        throw new AppError(400, 'Branch accounts can only view a single day of sales');
+      }
+    }
+
     const fetchAll = Boolean(params.fetchAll);
     const page = fetchAll ? 1 : Math.max(1, Number(params.page || 1));
     const limit = fetchAll
@@ -59,7 +71,7 @@ export class DayReportService {
       : Math.min(DAY_REPORT_MAX_ROWS, Math.max(1, Number(params.limit || 20)));
     const skip = fetchAll ? 0 : (page - 1) * limit;
     const search = (params.search || '').trim();
-    const { start, end } = localRange(params.from, params.to);
+    const { start, end } = localRange(from, to);
 
     const branches = await prisma.branch.findMany({
       where: { is_active: true },
@@ -75,8 +87,8 @@ export class DayReportService {
       return this.expensesReport({
         start,
         end,
-        from: params.from,
-        to: params.to,
+        from,
+        to,
         branchId,
         search,
         page,
@@ -94,8 +106,8 @@ export class DayReportService {
       filters: params.filters,
       start,
       end,
-      from: params.from,
-      to: params.to,
+      from,
+      to,
       branchId,
       search,
       page,

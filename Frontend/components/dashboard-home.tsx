@@ -40,7 +40,7 @@ import {
 import { StatCardSkeleton } from "@/components/ui/stat-card-skeleton"
 import apiClient from "@/lib/apiClient"
 import { API_BASE } from "@/config/constants"
-import { normalizeUserRole, type UserRole } from "@/lib/role-utils"
+import { isBranchFrontRole, normalizeUserRole, type UserRole } from "@/lib/role-utils"
 import { cn } from "@/lib/utils"
 
 const INVENTORY_NAV_ROLES: UserRole[] = [
@@ -147,7 +147,9 @@ export function DashboardHome({ onNavigate }: DashboardHomeProps) {
   const [recentSales, setRecentSales] = useState<RecentSale[]>([])
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [initialLoading, setInitialLoading] = useState(true)
-  const [role, setRole] = useState<UserRole | null>(null)
+  const [role, setRole] = useState<UserRole | null>(() =>
+    typeof window !== "undefined" ? normalizeUserRole(localStorage.getItem("role")) : null,
+  )
   const [activeModal, setActiveModal] = useState<ModalKind>(null)
   const [customers, setCustomers] = useState<CustomerRow[]>([])
   const [customersLoading, setCustomersLoading] = useState(false)
@@ -167,9 +169,19 @@ export function DashboardHome({ onNavigate }: DashboardHomeProps) {
   const loadSeq = useRef(0)
   const scopeParams = (branchId: string) => (branchId && branchId !== "all" ? { branchId } : {})
 
-  const [topPeriod, setTopPeriod] = useState<TopPeriod>("30d")
+  const branchDailyOnly = isBranchFrontRole(role)
+  const [topPeriod, setTopPeriod] = useState<TopPeriod>(() =>
+    isBranchFrontRole(
+      typeof window !== "undefined" ? normalizeUserRole(localStorage.getItem("role")) : null,
+    )
+      ? "today"
+      : "30d",
+  )
   const [topLoading, setTopLoading] = useState(false)
   const topSeq = useRef(0)
+  const topPeriodOptions = branchDailyOnly
+    ? TOP_PERIODS.filter((p) => p.value === "today")
+    : TOP_PERIODS
 
   const getTopProducts = async (branchId: string, period: TopPeriod) => {
     const seq = ++topSeq.current
@@ -245,6 +257,7 @@ export function DashboardHome({ onNavigate }: DashboardHomeProps) {
   }, [])
 
   const handleTopPeriodChange = async (period: TopPeriod) => {
+    if (branchDailyOnly && period !== "today") return
     if (period === topPeriod) return
     setTopPeriod(period)
     setTopLoading(true)
@@ -648,7 +661,7 @@ export function DashboardHome({ onNavigate }: DashboardHomeProps) {
                 aria-label="Top products period"
                 className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-0.5"
               >
-                {TOP_PERIODS.map((p) => {
+                {topPeriodOptions.map((p) => {
                   const active = p.value === topPeriod
                   return (
                     <button

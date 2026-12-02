@@ -118,11 +118,10 @@ const CATALOG_ROLES: UserRole[] = [
   "ADMIN",
   "WAREHOUSE_MANAGER",
 ];
-/** Item sales / profit style reports warehouse also needs. */
+/** Item sales / profit style reports — owner + warehouse (not branch counters). */
 const STOCK_SALES_REPORT_ROLES: UserRole[] = [
   "SUPER_ADMIN",
   "ADMIN",
-  "BRANCH_MANAGER",
   "WAREHOUSE_MANAGER",
 ];
 /**
@@ -589,7 +588,6 @@ const filterMenuSectionsByRole = (role: UserRole | null): SidebarMenuSection[] =
   const CASHIER_TABS = new Set([
     "new-sale",
     "sales-history",
-    "sales-report",
     "stock-quantity-report",
     "returns",
     "exchanges",

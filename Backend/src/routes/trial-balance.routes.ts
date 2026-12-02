@@ -6,7 +6,7 @@ import { trialBalanceSchema } from '../validations/trial-balance.validation';
 
 const router = Router();
 
-router.use(authenticate, authorize(['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER']));
+router.use(authenticate, authorize(['SUPER_ADMIN', 'ADMIN']));
 
 router.get('/', validate(trialBalanceSchema), getTrialBalance);
 

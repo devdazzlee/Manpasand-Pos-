@@ -6,7 +6,7 @@ import { balanceSheetSchema } from '../validations/balance-sheet.validation';
 
 const router = Router();
 
-router.use(authenticate, authorize(['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER']));
+router.use(authenticate, authorize(['SUPER_ADMIN', 'ADMIN']));
 
 router.get('/', validate(balanceSheetSchema), getBalanceSheet);
 

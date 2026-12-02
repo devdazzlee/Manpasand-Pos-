@@ -74,7 +74,7 @@ const DEFAULTS: Record<string, Role[]> = {
   // Warehouse / purchase need this for supplier payment edit & delete on the ledger.
   'customers.adjust': ['ADMIN', 'BRANCH_MANAGER', 'WAREHOUSE_MANAGER', 'PURCHASE_MANAGER'],
   'payroll.manage': ['ADMIN'],
-  'reports.financial': ['ADMIN', 'BRANCH_MANAGER'],
+  'reports.financial': ['ADMIN'],
   'reports.export': ['ADMIN', 'BRANCH_MANAGER', 'SUPERVISOR', 'WAREHOUSE_MANAGER', 'PURCHASE_MANAGER'],
   'audit.view': ['ADMIN'],
   'users.manage': ['ADMIN'],

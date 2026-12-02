@@ -77,6 +77,7 @@ import {
 } from "@/components/expense-account-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ymd, rangeForPreset } from "@/lib/business-timezone";
+import { isBranchFrontRole, normalizeUserRole } from "@/lib/role-utils";
 import {
   EXPENSE_PAYMENT_METHODS,
   approveExpense,
@@ -149,6 +150,12 @@ const PRESETS: { id: Preset; label: string }[] = [
   { id: "custom", label: "Custom Range" },
 ];
 
+/** Branch counters only see day-level sales — not weekly/monthly ranges. */
+const BRANCH_PRESETS: { id: Preset; label: string }[] = [
+  { id: "today", label: "Today" },
+  { id: "yesterday", label: "Yesterday" },
+];
+
 const rangeFor = (preset: Exclude<Preset, "custom">) => rangeForPreset(preset);
 
 const periodDisplay = (preset: Preset, from: string, to: string) => {
@@ -218,6 +225,13 @@ export function DayReports({
   const [preset, setPreset] = useState<Preset>("today");
   const [from, setFrom] = useState(initial.from);
   const [to, setTo] = useState(initial.to);
+  const branchDailyOnly = useMemo(
+    () =>
+      typeof window !== "undefined" &&
+      isBranchFrontRole(normalizeUserRole(localStorage.getItem("role"))),
+    [],
+  );
+  const datePresets = branchDailyOnly ? BRANCH_PRESETS : PRESETS;
   const [draftFrom, setDraftFrom] = useState(initial.from);
   const [draftTo, setDraftTo] = useState(initial.to);
   const [search, setSearch] = useState("");
@@ -848,7 +862,7 @@ export function DayReports({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {PRESETS.map((item) => (
+                  {datePresets.map((item) => (
                     <SelectItem key={item.id} value={item.id}>
                       {item.label}
                     </SelectItem>
@@ -856,22 +870,26 @@ export function DayReports({
                 </SelectContent>
               </Select>
             </div>
-            <DateField
-              label="From date"
-              value={draftFrom}
-              onChange={(value) => {
-                setDraftFrom(value);
-                setPreset("custom");
-              }}
-            />
-            <DateField
-              label="To date"
-              value={draftTo}
-              onChange={(value) => {
-                setDraftTo(value);
-                setPreset("custom");
-              }}
-            />
+            {!branchDailyOnly ? (
+              <>
+                <DateField
+                  label="From date"
+                  value={draftFrom}
+                  onChange={(value) => {
+                    setDraftFrom(value);
+                    setPreset("custom");
+                  }}
+                />
+                <DateField
+                  label="To date"
+                  value={draftTo}
+                  onChange={(value) => {
+                    setDraftTo(value);
+                    setPreset("custom");
+                  }}
+                />
+              </>
+            ) : null}
           </>
         }
       />
