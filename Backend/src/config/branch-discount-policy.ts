@@ -1,9 +1,12 @@
 /**
- * Branch-level default bill discounts (e.g. Dhoraji opening 15%).
+ * Branch-level default bill discounts.
  *
  * Keyed by stable Branch.id (UUID). Branch APIs attach this as `pos_policy`
  * so the till can pre-fill the discount field. Cashiers may clear, lower, or
  * raise it freely — no sales.discount permission on checkout.
+ *
+ * Dhoraji opening 15% ended 1 Dec 2026 — map is empty until a new branch
+ * promo is configured.
  */
 export type BranchAutoDiscount = {
   /** Percent of subtotal (0–100). */
@@ -12,11 +15,11 @@ export type BranchAutoDiscount = {
   label: string;
 };
 
-/** Dhoraji opening branch — 15% on every sale. */
+/** Kept for reference / historical scripts; no longer auto-discounted. */
 export const DHORAJI_BRANCH_ID = 'a99ed730-a6eb-4cb7-af44-2e2bf09bba5f';
 
 export const BRANCH_AUTO_DISCOUNT: Readonly<Record<string, BranchAutoDiscount>> = {
-  [DHORAJI_BRANCH_ID]: { percent: 15, label: 'Dhoraji' },
+  // Dhoraji 15% removed (promo ended).
 };
 
 export function getBranchAutoDiscount(
