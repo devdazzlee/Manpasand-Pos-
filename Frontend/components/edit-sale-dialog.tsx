@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { SalespersonPicker, useSalespeople } from "@/components/salesperson-picker";
 import apiClient from "@/lib/apiClient";
 import { Button } from "@/components/ui/button";
@@ -20,12 +20,18 @@ import {
   Plus,
   Save,
   Search,
+  Split,
   Trash2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { usePosData } from "@/hooks/use-pos-data";
 import { useAllPosProducts } from "@/hooks/queries/use-products";
+import {
+  SplitPaymentDialog,
+  type CheckoutMethod,
+  type TenderResult,
+} from "@/components/pos/split-payment-dialog";
 
 const PAYMENT_METHODS = [
   "CASH",
@@ -33,6 +39,7 @@ const PAYMENT_METHODS = [
   "MOBILE_MONEY",
   "BANK_TRANSFER",
   "CREDIT",
+  "SPLIT",
 ] as const;
 
 export type EditableSale = {
@@ -47,6 +54,12 @@ export type EditableSale = {
   total_amount?: string | number | null;
   customer?: { id: string; name?: string | null; email?: string | null } | null;
   salesperson?: { id: string; name: string } | null;
+  payments?: Array<{
+    id?: string;
+    method: string;
+    amount: string | number;
+    reference?: string | null;
+  }>;
   sale_items?: Array<{
     id: string;
     product_id?: string;
@@ -159,6 +172,7 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
   const [productQuery, setProductQuery] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [customerId, setCustomerId] = useState<string>("walkin");
+  const [customerName, setCustomerName] = useState<string | null>(null);
   const [salespersonId, setSalespersonId] = useState<string | null>(null);
   const { people: salespeople, loading: salespeopleLoading } = useSalespeople();
   const [paidAmount, setPaidAmount] = useState("0");
@@ -168,11 +182,19 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
   const [loadedSaleNumber, setLoadedSaleNumber] = useState("");
   const [originalTotal, setOriginalTotal] = useState(0);
   const [missingLineItems, setMissingLineItems] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitInitial, setSplitInitial] = useState<CheckoutMethod>("Split");
+  const [tender, setTender] = useState<TenderResult | null>(null);
+  /** When true, confirming split immediately saves the sale (Update Sale path). */
+  const saveAfterSplitRef = useRef(false);
 
   const applySaleToForm = (detailed: any) => {
     setLoadedSaleNumber(detailed?.sale_number || sale?.sale_number || "");
-    setPaymentMethod(detailed?.payment_method || "CASH");
+    const existingPayments = Array.isArray(detailed?.payments) ? detailed.payments : [];
+    const isSplit = existingPayments.length > 1;
+    setPaymentMethod(isSplit ? "SPLIT" : detailed?.payment_method || "CASH");
     setCustomerId(detailed?.customer?.id || "walkin");
+    setCustomerName(detailed?.customer?.name || detailed?.customer?.email || null);
     setSalespersonId(detailed?.salesperson?.id || detailed?.salesperson_id || null);
     const total = toNum(detailed?.total_amount);
     setOriginalTotal(total);
@@ -189,6 +211,25 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
     const mapped = mapSaleItemsToLines(detailed?.sale_items || detailed?.items || []);
     setLines(mapped);
     setMissingLineItems(mapped.length === 0 && total > 0);
+    if (isSplit) {
+      setTender({
+        primary: (detailed?.payment_method as TenderResult["primary"]) || "CASH",
+        label: existingPayments
+          .map((p: any) => String(p.method || "").replace("_", " "))
+          .filter(Boolean)
+          .join(" + "),
+        payments: existingPayments.map((p: any) => ({
+          method: String(p.method || "CASH").toUpperCase() as any,
+          amount: toNum(p.amount),
+          reference: p.reference ?? null,
+        })),
+        amountPaid: toNum(detailed?.payment_received) || total,
+        change: toNum(detailed?.change_amount),
+        onAccount: 0,
+      });
+    } else {
+      setTender(null);
+    }
   };
 
   useEffect(() => {
@@ -265,7 +306,10 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
     const orderDisc = Math.max(0, toNum(orderDiscount));
     const tax = 0;
     const grand = Math.max(0, subtotal - orderDisc + tax);
-    const paid = Math.max(0, toNum(paidAmount));
+    const paid = Math.max(
+      0,
+      tender?.amountPaid != null ? toNum(tender.amountPaid) : toNum(paidAmount),
+    );
     return {
       lineRows,
       subtotal,
@@ -275,7 +319,7 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
       grand,
       remaining: Math.max(0, grand - paid),
     };
-  }, [lines, orderDiscount, paidAmount]);
+  }, [lines, orderDiscount, paidAmount, tender]);
 
   const addProduct = (product: any) => {
     const productId = product.id;
@@ -326,6 +370,66 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
     setLines((prev) => prev.filter((l) => l.key !== key));
   };
 
+  const openSplitDialog = (initial: CheckoutMethod = "Split", saveAfter = false) => {
+    saveAfterSplitRef.current = saveAfter;
+    setSplitInitial(initial);
+    setSplitOpen(true);
+  };
+
+  const handlePaymentMethodChange = (value: string) => {
+    setPaymentMethod(value);
+    if (value === "SPLIT") {
+      openSplitDialog("Split");
+      return;
+    }
+    // Single method — clear any previous split tender; paid amount defaults to grand total.
+    setTender(null);
+    setPaidAmount(String(Math.max(0, totals.grand)));
+  };
+
+  const persistSale = async (tenderOverride?: TenderResult | null) => {
+    if (!sale) return;
+    const activeTender = tenderOverride === undefined ? tender : tenderOverride;
+    setSaving(true);
+    try {
+      const payload: any = {
+        paymentMethod:
+          activeTender?.primary ||
+          (paymentMethod === "SPLIT" ? "CASH" : paymentMethod),
+        paymentStatus: "PAID",
+        status: sale.status === "CANCELLED" ? "COMPLETED" : sale.status,
+        notes,
+        discountAmount: toNum(orderDiscount),
+        customerId: customerId === "walkin" ? null : customerId,
+        salespersonId: salespersonId || null,
+        paymentReceived: activeTender
+          ? activeTender.amountPaid
+          : toNum(paidAmount),
+        items: lines.map((l) => ({
+          productId: l.productId,
+          quantity: toNum(l.quantity),
+          price: toNum(l.unitPrice),
+          discountAmount: toNum(l.lineDiscount),
+        })),
+      };
+      if (activeTender?.payments?.length) {
+        payload.payments = activeTender.payments;
+      }
+      await apiClient.patch(`/sale/${sale.id}`, payload);
+      toast({ title: "Sale updated", description: "Products, totals, and stock were saved." });
+      onOpenChange(false);
+      onUpdated();
+    } catch (error: any) {
+      toast({
+        variant: "destructive",
+        title: "Update failed",
+        description: error?.response?.data?.message || error?.message || "Unable to update sale",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!sale) return;
     if (!lines.length) {
@@ -357,36 +461,13 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
       return;
     }
 
-    setSaving(true);
-    try {
-      await apiClient.patch(`/sale/${sale.id}`, {
-        paymentMethod,
-        paymentStatus: "PAID",
-        status: sale.status === "CANCELLED" ? "COMPLETED" : sale.status,
-        notes,
-        discountAmount: toNum(orderDiscount),
-        customerId: customerId === "walkin" ? null : customerId,
-        salespersonId: salespersonId || null,
-        paymentReceived: toNum(paidAmount),
-        items: lines.map((l) => ({
-          productId: l.productId,
-          quantity: toNum(l.quantity),
-          price: toNum(l.unitPrice),
-          discountAmount: toNum(l.lineDiscount),
-        })),
-      });
-      toast({ title: "Sale updated", description: "Products, totals, and stock were saved." });
-      onOpenChange(false);
-      onUpdated();
-    } catch (error: any) {
-      toast({
-        variant: "destructive",
-        title: "Update failed",
-        description: error?.response?.data?.message || error?.message || "Unable to update sale",
-      });
-    } finally {
-      setSaving(false);
+    // Split selected but tenders not confirmed yet — collect them first.
+    if (paymentMethod === "SPLIT" && !tender?.payments?.length) {
+      openSplitDialog("Split", true);
+      return;
     }
+
+    await persistSale();
   };
 
   if (!open || !sale) return null;
@@ -444,7 +525,18 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
               <Label className="text-xs text-gray-500">Customer</Label>
-              <Select value={customerId} onValueChange={setCustomerId}>
+              <Select
+                value={customerId}
+                onValueChange={(id) => {
+                  setCustomerId(id);
+                  if (id === "walkin") {
+                    setCustomerName(null);
+                    return;
+                  }
+                  const c = (customers || []).find((x: any) => x.id === id);
+                  setCustomerName(c?.name || c?.email || c?.phone_number || null);
+                }}
+              >
                 <SelectTrigger className="h-9">
                   <SelectValue placeholder="Customer" />
                 </SelectTrigger>
@@ -460,31 +552,61 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
             </div>
             <div>
               <Label className="text-xs text-gray-500">Payment Method</Label>
-              <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+              <Select value={paymentMethod} onValueChange={handlePaymentMethodChange}>
                 <SelectTrigger className="h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {PAYMENT_METHODS.map((m) => (
                     <SelectItem key={m} value={m}>
-                      {m.replace("_", " ")}
+                      {m === "SPLIT" ? "Split (Cash + Card…)" : m.replace("_", " ")}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <div>
-              <Label className="text-xs text-gray-500">Paid Amount</Label>
-              <Input
-                className="h-9"
-                type="number"
-                min="0"
-                step="0.01"
-                value={paidAmount}
-                onChange={(e) => setPaidAmount(e.target.value)}
-              />
+              <Label className="text-xs text-gray-500">
+                {paymentMethod === "SPLIT" ? "Split tenders" : "Paid Amount"}
+              </Label>
+              {paymentMethod === "SPLIT" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-9 w-full justify-start gap-2 font-normal"
+                  onClick={() => openSplitDialog("Split")}
+                  disabled={saving}
+                >
+                  <Split className="h-3.5 w-3.5" />
+                  {tender?.payments?.length
+                    ? `${tender.label} · Rs ${toNum(tender.amountPaid).toLocaleString()}`
+                    : "Set split payment…"}
+                </Button>
+              ) : (
+                <Input
+                  className="h-9"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={paidAmount}
+                  onChange={(e) => setPaidAmount(e.target.value)}
+                />
+              )}
             </div>
           </div>
+          {paymentMethod === "SPLIT" && tender?.payments?.length ? (
+            <div className="rounded-md border bg-slate-50 px-3 py-2 text-xs text-slate-700">
+              <p className="font-medium text-slate-900 mb-1">Payment split</p>
+              <ul className="space-y-0.5">
+                {tender.payments.map((p, i) => (
+                  <li key={`${p.method}-${i}`} className="flex justify-between tabular-nums">
+                    <span>{String(p.method).replace("_", " ")}</span>
+                    <span>Rs {Number(p.amount).toLocaleString()}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
 
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
@@ -689,6 +811,32 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
             Update Sale
           </Button>
       </div>
+
+      <SplitPaymentDialog
+        open={splitOpen}
+        total={Math.max(0, totals.grand)}
+        initialMethod={splitInitial}
+        customerName={customerId !== "walkin" ? customerName : null}
+        loading={saving}
+        onCancel={() => {
+          setSplitOpen(false);
+          // If they opened Split but cancelled with no tender, revert method.
+          if (!tender?.payments?.length && paymentMethod === "SPLIT") {
+            setPaymentMethod("CASH");
+            setPaidAmount(String(Math.max(0, totals.grand)));
+          }
+        }}
+        onConfirm={(result) => {
+          setTender(result);
+          setPaymentMethod("SPLIT");
+          setPaidAmount(String(result.amountPaid));
+          setSplitOpen(false);
+          if (saveAfterSplitRef.current) {
+            saveAfterSplitRef.current = false;
+            void persistSale(result);
+          }
+        }}
+      />
     </div>
   );
 }

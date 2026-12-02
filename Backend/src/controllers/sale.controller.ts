@@ -265,6 +265,7 @@ const updateSaleController = asyncHandler(async (req: Request, res: Response) =>
             req.body?.paymentReceived !== undefined && req.body?.paymentReceived !== null
                 ? Number(req.body.paymentReceived)
                 : undefined,
+        payments: Array.isArray(req.body?.payments) ? req.body.payments : undefined,
         items: Array.isArray(req.body?.items) ? req.body.items : undefined,
         updatedBy: req.user?.id,
     });

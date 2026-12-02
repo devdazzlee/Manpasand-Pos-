@@ -455,6 +455,8 @@ class SaleService {
       customerId?: string | null;
       salespersonId?: string | null;
       paymentReceived?: number;
+      /** Split / multi-tender edit — same shape as createSale. */
+      payments?: TenderInput[];
       items?: Array<{
         productId: string;
         quantity: number;
@@ -702,16 +704,60 @@ class SaleService {
       await prisma.sale.update({ where: { id: saleId }, data: updateData });
     }
 
-    // An edited bill keeps one tender row matching its payment method / amount received.
-    if (data.paymentMethod !== undefined || data.paymentReceived !== undefined || hasItemsUpdate) {
+    // Refresh tender rows when payment fields change (single method or split).
+    if (
+      data.paymentMethod !== undefined ||
+      data.paymentReceived !== undefined ||
+      data.payments !== undefined ||
+      hasItemsUpdate
+    ) {
       const fresh = await prisma.sale.findUnique({
         where: { id: saleId },
-        select: { payment_method: true, payment_received: true, _count: { select: { payments: true } } },
+        select: {
+          payment_method: true,
+          payment_received: true,
+          total_amount: true,
+          customer_id: true,
+          _count: { select: { payments: true } },
+        },
       });
-      const editedPayment = data.paymentMethod !== undefined || data.paymentReceived !== undefined;
+      const editedPayment =
+        data.paymentMethod !== undefined ||
+        data.paymentReceived !== undefined ||
+        data.payments !== undefined;
       if (fresh && (editedPayment || fresh._count.payments <= 1)) {
         await prisma.salePayment.deleteMany({ where: { sale_id: saleId } });
-        if (fresh.payment_method !== 'CREDIT' && Number(fresh.payment_received) > 0) {
+
+        if (Array.isArray(data.payments) && data.payments.length > 0) {
+          const billTotal = Number(fresh.total_amount) || 0;
+          const tender = resolveTenders({
+            total: billTotal,
+            paymentMethod: String(data.paymentMethod || fresh.payment_method || 'CASH'),
+            payments: data.payments,
+            hasCustomer: Boolean(
+              data.customerId !== undefined ? data.customerId : fresh.customer_id,
+            ),
+          });
+          if (tender.rows.length) {
+            await prisma.salePayment.createMany({
+              data: tender.rows.map((r) => ({
+                sale_id: saleId,
+                method: r.method,
+                amount: r.amount,
+                reference: r.reference,
+              })),
+            });
+          }
+          await prisma.sale.update({
+            where: { id: saleId },
+            data: {
+              payment_method: tender.primary,
+              payment_status: tender.status,
+              payment_received: new Prisma.Decimal(tender.paid),
+              change_amount: new Prisma.Decimal(tender.change),
+            },
+          });
+        } else if (fresh.payment_method !== 'CREDIT' && Number(fresh.payment_received) > 0) {
           await prisma.salePayment.create({
             data: { sale_id: saleId, method: fresh.payment_method, amount: fresh.payment_received },
           });
