@@ -46,6 +46,7 @@ const PRODUCT_CARD_SELECT = {
   is_featured: true,
   is_active: true,
   display_on_website: true,
+  free_shipping: true,
   is_variant_parent: true,
   parent_id: true,
   variant_label: true,
@@ -103,6 +104,7 @@ function shapeProduct(p: ProductCard) {
     discount_amount: Number(p.discount_amount) || 0,
     is_featured: p.is_featured,
     is_active: p.is_active,
+    free_shipping: Boolean(p.free_shipping),
     is_variant_parent: p.is_variant_parent,
     parent_id: p.parent_id,
     variant_label: p.variant_label,
@@ -622,7 +624,7 @@ export class WebService {
     const trimmed = id?.trim();
     if (!trimmed) throw new AppError(400, 'Product id is required');
 
-    return withCache(`${WEB_CACHE_PREFIXES.PRODUCT_DETAIL}v3:${trimmed}`, WEB_CACHE_TTL.PRODUCT_DETAIL, async () => {
+    return withCache(`${WEB_CACHE_PREFIXES.PRODUCT_DETAIL}v4:${trimmed}`, WEB_CACHE_TTL.PRODUCT_DETAIL, async () => {
       let product = await prisma.product.findUnique({
         where: { id: trimmed },
         select: {
@@ -690,6 +692,7 @@ export class WebService {
               sku: true,
               variant_label: true,
               variant_option: true,
+              free_shipping: true,
               sales_rate_exc_dis_and_tax: true,
               sales_rate_inc_dis_and_tax: true,
               discount_amount: true,
@@ -714,6 +717,7 @@ export class WebService {
           sku: v.sku,
           label: v.variant_label || v.name,
           option: v.variant_option || 'weight',
+          free_shipping: Boolean(v.free_shipping),
           price: v.sales_rate_inc_dis_and_tax,
           base_price: v.sales_rate_exc_dis_and_tax,
           discount_amount: v.discount_amount,

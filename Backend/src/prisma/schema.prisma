@@ -394,6 +394,8 @@ model Product {
   is_active                  Boolean      @default(true)
   display_on_pos             Boolean      @default(true)
   display_on_website         Boolean      @default(true)
+  /// When true, website cart/checkout charges PKR 0 shipping if every line is free-shipping.
+  free_shipping              Boolean      @default(false)
   /// Quantity choices shown on the website for this product, in the product's own unit
   /// (e.g. [0.25, 0.5, 1] for a Kg product = 250 g / 500 g / 1 kg). Empty = default list for the unit.
   website_quantity_options   Float[]      @default([])
