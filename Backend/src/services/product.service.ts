@@ -1059,6 +1059,20 @@ export class ProductService {
             },
         });
 
+        // No packs left → treat as a normal sellable product at the parent price.
+        // Otherwise New Sale hides the parent and there is nothing to sell.
+        if (keptIds.length === 0) {
+            await prisma.product.update({
+                where: { id: parentId },
+                data: {
+                    is_variant_parent: false,
+                    display_on_pos: true,
+                    variant_label: null,
+                    variant_option: null,
+                },
+            });
+        }
+
         return this.getProductById(parentId);
     }
 
@@ -1333,7 +1347,25 @@ export class ProductService {
         }
 
         if (display_on_pos !== undefined) {
-            where.display_on_pos = display_on_pos;
+            // Till catalog: normal sellable SKUs, plus "empty" variation parents
+            // (marked as packs but no child packs) so they still sell at parent price.
+            if (display_on_pos === true) {
+                where.AND = [
+                    ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
+                    {
+                        OR: [
+                            { display_on_pos: true, is_variant_parent: false },
+                            {
+                                is_active: true,
+                                is_variant_parent: true,
+                                variants: { none: { is_active: true } },
+                            },
+                        ],
+                    },
+                ];
+            } else {
+                where.display_on_pos = display_on_pos;
+            }
         }
 
         if (display_on_website !== undefined) {
@@ -1536,8 +1568,18 @@ export class ProductService {
      */
     async getPosCatalog({ branch_id }: { branch_id?: string } = {}) {
         const rows = await prisma.product.findMany({
-            // Sellable SKUs only — variant parents are website shells, not till items.
-            where: { is_active: true, display_on_pos: true, is_variant_parent: false },
+            // Sellable SKUs: normal products + pack children. Also include empty
+            // variation parents so they still sell at the parent price on the till.
+            where: {
+                is_active: true,
+                OR: [
+                    { display_on_pos: true, is_variant_parent: false },
+                    {
+                        is_variant_parent: true,
+                        variants: { none: { is_active: true } },
+                    },
+                ],
+            },
             orderBy: { name: 'asc' },
             select: {
                 id: true,
