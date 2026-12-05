@@ -327,8 +327,8 @@ export class ProductService {
         };
 
         if (data.is_variant_parent) {
-            // Parent shell is listed on the website; till sells child SKUs only.
-            productData.display_on_pos = false;
+            // Packs/colors are for the website; till sells the parent at parent price.
+            productData.display_on_pos = data.display_on_pos ?? true;
             productData.display_on_website = data.display_on_website ?? true;
         }
         if (data.parent_id) productData.parent_id = data.parent_id;
@@ -381,7 +381,8 @@ export class ProductService {
         if (data.is_variant_parent !== undefined) {
             updateData.is_variant_parent = data.is_variant_parent;
             if (data.is_variant_parent) {
-                updateData.display_on_pos = false;
+                // Keep till sellable at parent price; packs stay website-only.
+                if (data.display_on_pos === undefined) updateData.display_on_pos = true;
                 if (data.display_on_website === undefined) updateData.display_on_website = true;
             }
         }
@@ -952,7 +953,13 @@ export class ProductService {
         if (!parent.is_variant_parent) {
             await prisma.product.update({
                 where: { id: parentId },
-                data: { is_variant_parent: true, display_on_pos: false, display_on_website: true },
+                data: { is_variant_parent: true, display_on_pos: true, display_on_website: true },
+            });
+        } else {
+            // Ensure parent stays on New Sale at parent price.
+            await prisma.product.update({
+                where: { id: parentId },
+                data: { display_on_pos: true, display_on_website: true },
             });
         }
 
@@ -999,7 +1006,8 @@ export class ProductService {
                         sales_rate_exc_dis_and_tax: priceExc,
                         sales_rate_inc_dis_and_tax: priceInc,
                         discount_amount: discount,
-                        display_on_pos: true,
+                        // Packs are website options only — not separate till lines.
+                        display_on_pos: false,
                         display_on_website: false,
                         is_active: row.is_active ?? true,
                         ...(skuTrim ? { sku: skuTrim } : {}),
@@ -1034,7 +1042,7 @@ export class ProductService {
                         sales_rate_exc_dis_and_tax: priceExc,
                         sales_rate_inc_dis_and_tax: priceInc,
                         discount_amount: discount,
-                        display_on_pos: true,
+                        display_on_pos: false,
                         display_on_website: false,
                         is_active: row.is_active ?? true,
                         label_barcode: row.label_barcode?.trim() || null,
@@ -1347,24 +1355,10 @@ export class ProductService {
         }
 
         if (display_on_pos !== undefined) {
-            // Till catalog: normal sellable SKUs, plus "empty" variation parents
-            // (marked as packs but no child packs) so they still sell at parent price.
+            where.display_on_pos = display_on_pos;
+            // Pack/color children are website-only; till lists parents / normal SKUs.
             if (display_on_pos === true) {
-                where.AND = [
-                    ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
-                    {
-                        OR: [
-                            { display_on_pos: true, is_variant_parent: false },
-                            {
-                                is_active: true,
-                                is_variant_parent: true,
-                                variants: { none: { is_active: true } },
-                            },
-                        ],
-                    },
-                ];
-            } else {
-                where.display_on_pos = display_on_pos;
+                where.parent_id = null;
             }
         }
 
@@ -1568,17 +1562,11 @@ export class ProductService {
      */
     async getPosCatalog({ branch_id }: { branch_id?: string } = {}) {
         const rows = await prisma.product.findMany({
-            // Sellable SKUs: normal products + pack children. Also include empty
-            // variation parents so they still sell at the parent price on the till.
+            // Till sells parent/normal products at their price. Pack children are website-only.
             where: {
                 is_active: true,
-                OR: [
-                    { display_on_pos: true, is_variant_parent: false },
-                    {
-                        is_variant_parent: true,
-                        variants: { none: { is_active: true } },
-                    },
-                ],
+                display_on_pos: true,
+                parent_id: null,
             },
             orderBy: { name: 'asc' },
             select: {

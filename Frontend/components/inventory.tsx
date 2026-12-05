@@ -1978,8 +1978,8 @@ export default function Inventory() {
         ...(hasVariations
           ? {
               is_variant_parent: true,
-              display_on_pos: false,
-              // Parent uses first variant price as display fallback
+              // Till sells parent at parent price; packs are website-only.
+              display_on_pos: true,
               purchase_rate: variantsPayload![0].purchase_rate,
               sales_rate_exc_dis_and_tax: variantsPayload![0].sales_rate_exc_dis_and_tax,
               sales_rate_inc_dis_and_tax: variantsPayload![0].sales_rate_inc_dis_and_tax,
@@ -1992,11 +1992,8 @@ export default function Inventory() {
       const created = await apiService.createProduct(dataToSubmit as ProductFormData, existingImageUrls)
       const createdId = created?.data?.id as string | undefined
 
-      // Parent shells are not sellable — stock lives on child variant SKUs.
-      // Skip initial stock on the parent when creating a variation product.
-      const branchesToStock = hasVariations
-        ? []
-        : stockBranchIds.filter((bid) => (stockQtyByBranch[bid] ?? 0) > 0)
+      // Till sells the parent at parent price; put opening stock on the parent.
+      const branchesToStock = stockBranchIds.filter((bid) => (stockQtyByBranch[bid] ?? 0) > 0)
       if (createdId && branchesToStock.length > 0) {
         const results = await Promise.allSettled(
           branchesToStock.map((bid) =>
@@ -2084,7 +2081,8 @@ export default function Inventory() {
         is_variant_parent: hasVariations,
         ...(hasVariations
           ? {
-              display_on_pos: false,
+              // Till sells parent at parent price; packs are website-only.
+              display_on_pos: true,
               purchase_rate: variantsPayload[0].purchase_rate,
               sales_rate_exc_dis_and_tax: variantsPayload[0].sales_rate_exc_dis_and_tax,
               sales_rate_inc_dis_and_tax: variantsPayload[0].sales_rate_inc_dis_and_tax,

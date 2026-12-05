@@ -148,8 +148,8 @@ export function ProductVariantsEditor({
         <div className="space-y-0.5">
           <Label className="text-sm font-semibold">Has variations (pack / color)</Label>
           <p className="text-xs text-muted-foreground">
-            One website listing with sizes like 250gms / 500gms. Each row is its own SKU for POS stock
-            and barcodes.
+            Website pack/color options (e.g. 250gms / 500gms). New Sale still sells this product at
+            the parent price — packs are for the website only.
           </p>
         </div>
         <Switch checked={enabled} onCheckedChange={onEnabledChange} disabled={disabled} />
