@@ -1316,13 +1316,18 @@ const WebsiteOrders: React.FC = () => {
                           <div className="pt-0.5">
                             {isAdminUser && o.status !== "CANCELLED" ? (
                               <Select
-                                value={o.branch_id || undefined}
+                                value={o.branch_id || o.branch?.id || undefined}
                                 onValueChange={(value) => handleBranchAssign(o.id, value)}
                                 disabled={isRowBusy(o.id)}
                               >
                                 <SelectTrigger className="h-8 text-xs">
                                   <Building2 className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                  <SelectValue placeholder="Select branch" />
+                                  <SelectValue placeholder="Select branch">
+                                    {o.branch?.name ||
+                                      fulfillmentBranches.find(
+                                        (b) => b.id === (o.branch_id || o.branch?.id),
+                                      )?.name}
+                                  </SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
                                   {fulfillmentBranches.map((b) => (
@@ -1495,12 +1500,17 @@ const WebsiteOrders: React.FC = () => {
                             <TableCell className="py-2.5 whitespace-normal min-w-[130px] max-w-[160px]">
                               {isAdminUser && o.status !== "CANCELLED" ? (
                                 <Select
-                                  value={o.branch_id || undefined}
+                                  value={o.branch_id || o.branch?.id || undefined}
                                   onValueChange={(value) => handleBranchAssign(o.id, value)}
                                   disabled={isRowBusy(o.id)}
                                 >
                                   <SelectTrigger className="h-8 text-[11px]">
-                                    <SelectValue placeholder="Branch" />
+                                    <SelectValue placeholder="Select branch">
+                                      {o.branch?.name ||
+                                        fulfillmentBranches.find(
+                                          (b) => b.id === (o.branch_id || o.branch?.id),
+                                        )?.name}
+                                    </SelectValue>
                                   </SelectTrigger>
                                   <SelectContent>
                                     {fulfillmentBranches.map((b) => (
@@ -1716,14 +1726,25 @@ const WebsiteOrders: React.FC = () => {
                     <div className="inline-flex items-center gap-1 min-w-[180px]">
                       <Building2 className="h-3 w-3 text-muted-foreground shrink-0" />
                       <Select
-                        value={selectedOrder.branch_id || undefined}
+                        value={
+                          selectedOrder.branch_id ||
+                          selectedOrder.branch?.id ||
+                          undefined
+                        }
                         onValueChange={(value) =>
                           handleBranchAssign(selectedOrder.id, value)
                         }
                         disabled={isRowBusy(selectedOrder.id)}
                       >
                         <SelectTrigger className="h-8 text-xs">
-                          <SelectValue placeholder="Select branch…" />
+                          <SelectValue placeholder="Select branch…">
+                            {selectedOrder.branch?.name ||
+                              fulfillmentBranches.find(
+                                (b) =>
+                                  b.id ===
+                                  (selectedOrder.branch_id || selectedOrder.branch?.id),
+                              )?.name}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           {fulfillmentBranches.map((b) => (
