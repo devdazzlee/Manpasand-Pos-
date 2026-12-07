@@ -1119,227 +1119,222 @@ const WebsiteOrders: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* Compact table — wrap text, no ellipsis; actions in ⋮ */}
-                <div className="overflow-x-auto">
-                  <Table className="w-full min-w-[960px] table-fixed">
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent bg-muted/30">
-                        <TableHead className="w-[16%] text-[11px] uppercase tracking-wide font-semibold">
-                          Order
-                        </TableHead>
-                        <TableHead className="w-[18%] text-[11px] uppercase tracking-wide font-semibold">
-                          Customer
-                        </TableHead>
-                        <TableHead className="w-[18%] text-[11px] uppercase tracking-wide font-semibold">
-                          Delivery
-                        </TableHead>
-                        <TableHead className="w-[14%] text-[11px] uppercase tracking-wide font-semibold">
-                          Branch
-                        </TableHead>
-                        <TableHead className="w-[12%] text-[11px] uppercase tracking-wide font-semibold">
-                          Payment
-                        </TableHead>
-                        <TableHead className="w-[9%] text-[11px] uppercase tracking-wide font-semibold text-right">
-                          Amount
-                        </TableHead>
-                        <TableHead className="w-[10%] text-[11px] uppercase tracking-wide font-semibold">
-                          Status
-                        </TableHead>
-                        <TableHead className="w-[3%] text-[11px] uppercase tracking-wide font-semibold text-right pr-3">
-                          <span className="sr-only">Actions</span>
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {paged.map((o) => {
-                        const allowedStatusOptions = getAllowedStatusOptions(
-                          o.status,
-                          o.payment_method,
-                          o.payment_status,
-                        );
-                        const isTerminal = isTerminalOrderStatus(o.status);
-                        const statusStyle = getOrderStatusStyle(o.status);
-                        const ts = new Date(o.created_at);
-                        const itemCount = o.items?.length || 0;
+                {/* Sale-history style cards — no horizontal scroll */}
+                <div className="grid grid-cols-1 gap-3 bg-muted/30 p-3 sm:p-4 md:grid-cols-2 xl:grid-cols-3">
+                  {paged.map((o) => {
+                    const allowedStatusOptions = getAllowedStatusOptions(
+                      o.status,
+                      o.payment_method,
+                      o.payment_status,
+                    );
+                    const isTerminal = isTerminalOrderStatus(o.status);
+                    const statusStyle = getOrderStatusStyle(o.status);
+                    const ts = new Date(o.created_at);
+                    const itemCount = o.items?.length || 0;
+                    const customer = o.customer_name?.trim() || "Guest";
 
-                        return (
-                          <TableRow key={o.id} className="align-top hover:bg-muted/40">
-                            <TableCell className="py-3 whitespace-normal">
-                              <button
-                                type="button"
-                                onClick={() => viewOrderDetail(o.id)}
-                                className="font-mono text-[13px] font-semibold text-foreground hover:text-primary break-all text-left"
+                    return (
+                      <div
+                        key={o.id}
+                        className="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-background shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md"
+                      >
+                        <span
+                          className={cn(
+                            "absolute inset-x-0 top-0 h-0.5",
+                            o.status === "COMPLETED"
+                              ? "bg-emerald-500"
+                              : o.status === "PROCESSING"
+                                ? "bg-sky-500"
+                                : o.status === "PENDING"
+                                  ? "bg-amber-500"
+                                  : "bg-rose-400",
+                          )}
+                          aria-hidden
+                        />
+
+                        <div className="flex items-start justify-between gap-2 px-3.5 pb-2 pt-3.5">
+                          <button
+                            type="button"
+                            onClick={() => viewOrderDetail(o.id)}
+                            className="min-w-0 text-left"
+                          >
+                            <p className="font-mono text-[13px] font-semibold text-foreground break-all group-hover:text-primary">
+                              {o.order_number}
+                            </p>
+                            <p className="mt-1 text-[11px] text-muted-foreground nums">
+                              {ts.toLocaleDateString(undefined, {
+                                day: "numeric",
+                                month: "short",
+                                year: "numeric",
+                              })}
+                              {" · "}
+                              {ts.toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </p>
+                          </button>
+                          <p className="shrink-0 text-base font-semibold text-emerald-700 nums">
+                            {formatRs(o.total_amount)}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 px-3.5">
+                          {isTerminal ? (
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+                                statusStyle,
+                              )}
+                            >
+                              {formatStatusLabel(o.status)}
+                            </span>
+                          ) : (
+                            <Select
+                              value={o.status}
+                              onValueChange={(value) => handleStatusUpdate(o.id, value)}
+                              disabled={isRowBusy(o.id)}
+                            >
+                              <SelectTrigger
+                                className={cn(
+                                  "h-7 w-auto min-w-[108px] rounded-full px-2.5 text-[11px] font-semibold",
+                                  statusStyle,
+                                )}
                               >
-                                {o.order_number}
-                              </button>
-                              <p className="text-[11px] text-muted-foreground mt-1 nums">
-                                {ts.toLocaleDateString(undefined, {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })}
-                                {" · "}
-                                {ts.toLocaleTimeString([], {
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })}
-                              </p>
-                              <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1">
-                                <Package className="h-3 w-3 shrink-0" />
-                                {itemCount} item{itemCount === 1 ? "" : "s"}
-                              </p>
-                            </TableCell>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {allowedStatusOptions.map((status) => (
+                                  <SelectItem key={status} value={status}>
+                                    {formatStatusLabel(status)}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                            <Package className="h-3 w-3" />
+                            {itemCount} item{itemCount === 1 ? "" : "s"}
+                          </span>
+                          {isRowBusy(o.id) ? (
+                            <span className="inline-flex items-center text-[11px] text-primary">
+                              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                              Updating
+                            </span>
+                          ) : null}
+                        </div>
 
-                            <TableCell className="py-3 whitespace-normal">
+                        <div className="mt-3 space-y-2 px-3.5 text-sm">
+                          <div className="flex items-start gap-2.5">
+                            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                              <User className="h-3.5 w-3.5" />
+                            </span>
+                            <div className="min-w-0 flex-1">
                               <p className="text-[13px] font-medium text-foreground break-words">
-                                {o.customer_name?.trim() || "Guest"}
+                                {customer}
                               </p>
                               {o.customer_phone ? (
-                                <p className="text-[11px] text-muted-foreground mt-1 break-all">
+                                <p className="text-[11px] text-muted-foreground break-all">
                                   {o.customer_phone}
                                 </p>
                               ) : null}
                               {o.customer_email ? (
-                                <p className="text-[11px] text-muted-foreground mt-0.5 break-all">
+                                <p className="text-[11px] text-muted-foreground break-all">
                                   {o.customer_email}
                                 </p>
                               ) : null}
-                            </TableCell>
+                            </div>
+                          </div>
 
-                            <TableCell className="py-3 whitespace-normal">
-                              {o.delivery_city || o.delivery_address ? (
-                                <div className="text-[13px] text-foreground">
-                                  {o.delivery_city ? (
-                                    <p className="font-medium break-words">{o.delivery_city}</p>
-                                  ) : null}
-                                  {o.delivery_address ? (
-                                    <p className="text-[11px] text-muted-foreground mt-0.5 break-words">
-                                      {o.delivery_address}
-                                    </p>
-                                  ) : null}
-                                </div>
-                              ) : (
-                                <span className="text-[11px] text-muted-foreground">—</span>
-                              )}
-                            </TableCell>
-
-                            <TableCell className="py-3 whitespace-normal">
-                              {isAdminUser && o.status !== "CANCELLED" ? (
-                                <Select
-                                  value={o.branch_id || undefined}
-                                  onValueChange={(value) => handleBranchAssign(o.id, value)}
-                                  disabled={isRowBusy(o.id)}
-                                >
-                                  <SelectTrigger className="h-auto min-h-8 py-1.5 text-xs whitespace-normal [&>span]:line-clamp-none [&>span]:whitespace-normal [&>span]:break-words">
-                                    <SelectValue placeholder="Select branch" />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {fulfillmentBranches.map((b) => (
-                                      <SelectItem key={b.id} value={b.id}>
-                                        {b.name}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              ) : o.branch?.name ? (
-                                <p className="text-[13px] font-medium text-foreground break-words">
-                                  {o.branch.name}
-                                </p>
-                              ) : (
-                                <span className="text-[11px] font-semibold text-amber-700">
-                                  Unassigned
-                                </span>
-                              )}
-                            </TableCell>
-
-                            <TableCell className="py-3 whitespace-normal">
-                              <p className="text-[12px] font-medium text-foreground break-words">
-                                {formatPaymentMethod(o.payment_method)}
-                              </p>
-                              <PaymentHoldBadge order={o} />
-                            </TableCell>
-
-                            <TableCell className="py-3 text-right whitespace-normal">
-                              <span className="text-[13px] font-semibold tabular-nums text-foreground">
-                                {formatRs(o.total_amount)}
+                          {(o.delivery_city || o.delivery_address) && (
+                            <p className="flex items-start gap-1.5 text-[12px] text-muted-foreground">
+                              <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span className="break-words">
+                                {[o.delivery_address, o.delivery_city]
+                                  .filter(Boolean)
+                                  .join(", ")}
                               </span>
-                            </TableCell>
+                            </p>
+                          )}
 
-                            <TableCell className="py-3 whitespace-normal">
-                              {isTerminal ? (
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center rounded-md border px-2 py-1 text-[11px] font-semibold",
-                                    statusStyle,
-                                  )}
-                                >
-                                  {formatStatusLabel(o.status)}
-                                </span>
-                              ) : (
-                                <Select
-                                  value={o.status}
-                                  onValueChange={(value) => handleStatusUpdate(o.id, value)}
-                                  disabled={isRowBusy(o.id)}
-                                >
-                                  <SelectTrigger
-                                    className={cn(
-                                      "h-8 w-full min-w-[110px] text-[11px] font-semibold",
-                                      statusStyle,
-                                    )}
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {allowedStatusOptions.map((status) => (
-                                      <SelectItem key={status} value={status}>
-                                        {formatStatusLabel(status)}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              )}
-                              {isRowBusy(o.id) ? (
-                                <span className="mt-1 inline-flex items-center text-[11px] text-primary">
-                                  <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                                  Updating
-                                </span>
-                              ) : null}
-                            </TableCell>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
+                            <span className="inline-flex items-center gap-1">
+                              <Wallet className="h-3.5 w-3.5 shrink-0" />
+                              {formatPaymentMethod(o.payment_method)}
+                            </span>
+                            <PaymentHoldBadge order={o} />
+                          </div>
 
-                            <TableCell className="py-3 text-right pr-2">
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-8 w-8 p-0 text-muted-foreground"
-                                    aria-label="Order actions"
-                                  >
-                                    <MoreVertical className="h-4 w-4" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-44">
-                                  <DropdownMenuItem onClick={() => viewOrderDetail(o.id)}>
-                                    <Eye className="h-4 w-4 mr-2" />
-                                    View details
-                                  </DropdownMenuItem>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    className="text-destructive focus:text-destructive"
-                                    disabled={isRowBusy(o.id)}
-                                    onClick={() => confirmDelete(o.id)}
-                                  >
-                                    <Trash2 className="h-4 w-4 mr-2" />
-                                    Delete order
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
+                          <div className="pt-0.5">
+                            {isAdminUser && o.status !== "CANCELLED" ? (
+                              <Select
+                                value={o.branch_id || undefined}
+                                onValueChange={(value) => handleBranchAssign(o.id, value)}
+                                disabled={isRowBusy(o.id)}
+                              >
+                                <SelectTrigger className="h-8 text-xs">
+                                  <Building2 className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                  <SelectValue placeholder="Select branch" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {fulfillmentBranches.map((b) => (
+                                    <SelectItem key={b.id} value={b.id}>
+                                      {b.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            ) : (
+                              <p className="inline-flex items-start gap-1.5 text-[12px] font-medium text-foreground">
+                                <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                <span className="break-words">
+                                  {o.branch?.name || "Unassigned"}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-auto flex items-center gap-2 border-t border-border bg-muted/40 px-3.5 py-2.5">
+                          <Button
+                            size="sm"
+                            className="h-8 flex-1"
+                            onClick={() => viewOrderDetail(o.id)}
+                          >
+                            <Eye className="mr-1.5 h-3.5 w-3.5" />
+                            View
+                          </Button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="outline"
+                                size="icon"
+                                className="h-8 w-8 bg-background"
+                                aria-label="More actions"
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuItem onClick={() => viewOrderDetail(o.id)}>
+                                <Eye className="mr-2 h-4 w-4" />
+                                View details
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                disabled={isRowBusy(o.id)}
+                                onClick={() => confirmDelete(o.id)}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete order
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Pagination */}
