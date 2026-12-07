@@ -230,6 +230,10 @@ interface WebsiteOrder {
   /** Branch that accepted / is fulfilling this website order. */
   branch_id?: string | null;
   branch?: { id: string; name: string; code?: string; address?: string | null } | null;
+  /** Who cancelled: e.g. "Admin · admin" or "Dhoraji Branch · dhoraji" */
+  cancelled_by?: string | null;
+  cancelled_by_role?: string | null;
+  cancelled_at?: string | null;
 }
 
 const ORDER_STATUS_OPTIONS = ["PENDING", "PROCESSING", "COMPLETED", "CANCELLED"] as const;
@@ -337,6 +341,34 @@ function formatStatusLabel(status: string) {
   return status.charAt(0) + status.slice(1).toLowerCase();
 }
 
+function CancelledByLabel({
+  order,
+  className,
+}: {
+  order: Pick<WebsiteOrder, "cancelled_by" | "branch">;
+  className?: string;
+}) {
+  if (order.cancelled_by) {
+    return (
+      <div className={cn("space-y-0.5", className)}>
+        <p className="text-[11px] font-semibold text-rose-700 break-words">
+          Cancelled by {order.cancelled_by}
+        </p>
+        {order.branch?.name ? (
+          <p className="text-[10px] text-muted-foreground break-words">
+            Fulfillment: {order.branch.name}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <span className={cn("text-[11px] font-semibold text-amber-700", className)}>
+      {order.branch?.name || "Unassigned"}
+    </span>
+  );
+}
+
 function normalizeOrderItems(items: any[]): OrderItem[] {
   if (!Array.isArray(items)) return [];
   return items.map((item: any) => {
@@ -402,6 +434,9 @@ function normalizeOrder(raw: any, fallback: WebsiteOrder | null = null): Website
           address: raw.branch.address ?? null,
         }
       : fallback?.branch ?? null,
+    cancelled_by: raw?.cancelled_by ?? fallback?.cancelled_by ?? null,
+    cancelled_by_role: raw?.cancelled_by_role ?? fallback?.cancelled_by_role ?? null,
+    cancelled_at: raw?.cancelled_at ?? fallback?.cancelled_at ?? null,
   };
 }
 
@@ -1337,6 +1372,8 @@ const WebsiteOrders: React.FC = () => {
                                   ))}
                                 </SelectContent>
                               </Select>
+                            ) : o.status === "CANCELLED" ? (
+                              <CancelledByLabel order={o} />
                             ) : (
                               <p className="inline-flex items-start gap-1.5 text-[12px] font-medium text-foreground">
                                 <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -1520,6 +1557,8 @@ const WebsiteOrders: React.FC = () => {
                                     ))}
                                   </SelectContent>
                                 </Select>
+                              ) : o.status === "CANCELLED" ? (
+                                <CancelledByLabel order={o} />
                               ) : (
                                 <p className="text-[12px] font-medium break-words">
                                   {o.branch?.name || (
@@ -1755,6 +1794,15 @@ const WebsiteOrders: React.FC = () => {
                         </SelectContent>
                       </Select>
                     </div>
+                  ) : selectedOrder.status === "CANCELLED" ? (
+                    <span className="inline-flex items-start gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800 max-w-[240px]">
+                      <Ban className="h-3 w-3 mt-0.5 shrink-0" />
+                      <span className="break-words">
+                        {selectedOrder.cancelled_by
+                          ? `Cancelled by ${selectedOrder.cancelled_by}`
+                          : selectedOrder.branch?.name || "Unassigned"}
+                      </span>
+                    </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground">
                       <Building2 className="h-3 w-3" />

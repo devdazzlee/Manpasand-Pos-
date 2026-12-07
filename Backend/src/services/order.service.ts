@@ -24,7 +24,75 @@ class OrderService {
     branch: { select: { id: true, name: true, code: true, address: true } },
   } as const;
 
-  private async cancelOrderTransactional(orderId: Order['id']) {
+  private async resolveCancellerLabel(meta?: {
+    userId?: string;
+    role?: string;
+    branchId?: string;
+    asCustomer?: boolean;
+  }): Promise<{ cancelled_by: string; cancelled_by_role: string | null }> {
+    if (meta?.asCustomer) {
+      return { cancelled_by: 'Customer', cancelled_by_role: 'CUSTOMER' };
+    }
+
+    if (meta?.userId) {
+      const user = await prisma.user.findUnique({
+        where: { id: meta.userId },
+        select: {
+          name: true,
+          email: true,
+          role: true,
+          branch: { select: { name: true } },
+        },
+      });
+      if (user) {
+        const who = (user.name || user.email || 'Staff').trim();
+        const role = user.role;
+        const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
+        if (isAdmin) {
+          return { cancelled_by: `Admin · ${who}`, cancelled_by_role: role };
+        }
+        const branchName = user.branch?.name;
+        return {
+          cancelled_by: branchName ? `${branchName} · ${who}` : `${role} · ${who}`,
+          cancelled_by_role: role,
+        };
+      }
+    }
+
+    if (meta?.branchId) {
+      const branch = await prisma.branch.findUnique({
+        where: { id: meta.branchId },
+        select: { name: true },
+      });
+      if (branch?.name) {
+        return {
+          cancelled_by: branch.name,
+          cancelled_by_role: meta.role || null,
+        };
+      }
+    }
+
+    if (meta?.role === 'ADMIN' || meta?.role === 'SUPER_ADMIN') {
+      return { cancelled_by: 'Admin', cancelled_by_role: meta.role };
+    }
+
+    return {
+      cancelled_by: meta?.role || 'Staff',
+      cancelled_by_role: meta?.role || null,
+    };
+  }
+
+  private async cancelOrderTransactional(
+    orderId: Order['id'],
+    canceller?: {
+      userId?: string;
+      role?: string;
+      branchId?: string;
+      asCustomer?: boolean;
+    },
+  ) {
+    const label = await this.resolveCancellerLabel(canceller);
+
     return prisma.$transaction(async (tx) => {
       const order = await tx.order.findUnique({
         where: { id: orderId },
@@ -59,7 +127,12 @@ class OrderService {
 
       return tx.order.update({
         where: { id: orderId },
-        data: { status: 'CANCELLED' },
+        data: {
+          status: 'CANCELLED',
+          cancelled_by: label.cancelled_by,
+          cancelled_by_role: label.cancelled_by_role,
+          cancelled_at: new Date(),
+        },
         include: this.orderInclude,
       });
     });
@@ -285,7 +358,12 @@ class OrderService {
   async updateOrderStatus(
     orderId: Order['id'],
     status: Order['status'],
-    opts?: { claimedByBranchId?: string; isAdmin?: boolean },
+    opts?: {
+      claimedByBranchId?: string;
+      isAdmin?: boolean;
+      cancelledByUserId?: string;
+      cancelledByRole?: string;
+    },
   ) {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
@@ -315,6 +393,15 @@ class OrderService {
 
     if (order.status === 'COMPLETED' && !adminReassign) {
       throw new AppError(400, 'Completed orders are terminal and cannot be modified.');
+    }
+
+    // Cancelling via status dropdown must restore warehouse stock + record who cancelled.
+    if (status === 'CANCELLED') {
+      return this.cancelOrderTransactional(orderId, {
+        userId: opts?.cancelledByUserId,
+        role: opts?.cancelledByRole,
+        branchId: claimingBranchId,
+      });
     }
 
     // Admin-only branch reassignment with status kept the same.
@@ -377,8 +464,11 @@ class OrderService {
     });
   }
 
-  async cancelOrderByAdmin(orderId: Order['id']) {
-    return this.cancelOrderTransactional(orderId);
+  async cancelOrderByAdmin(
+    orderId: Order['id'],
+    canceller?: { userId?: string; role?: string; branchId?: string },
+  ) {
+    return this.cancelOrderTransactional(orderId, canceller);
   }
 
   async cancelOrderByCustomer(customerId: Order['customer_id'], orderId: Order['id']) {
@@ -390,7 +480,7 @@ class OrderService {
     if (!order) throw new AppError(404, 'Order not found');
     if (order.customer_id !== customerId) throw new AppError(403, 'Unauthorized to cancel this order');
 
-    return this.cancelOrderTransactional(orderId);
+    return this.cancelOrderTransactional(orderId, { asCustomer: true });
   }
 
   async deleteOrder(orderId: string) {
@@ -469,7 +559,12 @@ class OrderService {
       return tx.order.update({
         where: { id: orderId },
         // Keep fulfilled_by branch record; only status returns to queue.
-        data: { status: "PENDING" },
+        data: {
+          status: "PENDING",
+          cancelled_by: null,
+          cancelled_by_role: null,
+          cancelled_at: null,
+        },
         include: this.orderInclude,
       });
     });

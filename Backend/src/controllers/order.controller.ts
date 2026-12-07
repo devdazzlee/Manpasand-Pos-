@@ -53,13 +53,19 @@ const updateOrderStatus = asyncHandler(async (req: Request, res: Response) => {
   const order = await orderService.updateOrderStatus(req.params.orderId, req.body.status, {
     claimedByBranchId,
     isAdmin,
+    cancelledByUserId: req.user?.id as string | undefined,
+    cancelledByRole: role as string | undefined,
   });
   new ApiResponse(order, 'Order status updated successfully').send(res);
 });
 
 const cancelOrderByAdmin = asyncHandler(async (req: Request, res: Response) => {
   const orderId = req.params.orderId;
-  const result = await orderService.cancelOrderByAdmin(orderId);
+  const result = await orderService.cancelOrderByAdmin(orderId, {
+    userId: req.user?.id as string | undefined,
+    role: req.user?.role as string | undefined,
+    branchId: resolveBranchId(req) || (req.user?.branch_id as string | undefined),
+  });
   new ApiResponse(result, 'Order cancelled by admin').send(res);
 });
 const cancelOrderByCustomer = asyncHandler(async (req: Request, res: Response) => {
