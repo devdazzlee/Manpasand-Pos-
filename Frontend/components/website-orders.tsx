@@ -39,6 +39,8 @@ import {
   RefreshCcw,
   Building2,
   MoreVertical,
+  LayoutGrid,
+  List,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -428,6 +430,24 @@ const WebsiteOrders: React.FC = () => {
     nextStatus: string;
   } | null>(null);
   const [acceptBranchId, setAcceptBranchId] = useState<string>("");
+  const [viewMode, setViewMode] = useState<"cards" | "table">(() => {
+    if (typeof window === "undefined") return "cards";
+    try {
+      const saved = localStorage.getItem("website_orders_view");
+      return saved === "table" || saved === "cards" ? saved : "cards";
+    } catch {
+      return "cards";
+    }
+  });
+
+  const setOrdersViewMode = (mode: "cards" | "table") => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem("website_orders_view", mode);
+    } catch {
+      // ignore
+    }
+  };
 
   const session = getSession();
   const isAdminUser = session.isAdmin;
@@ -1088,9 +1108,9 @@ const WebsiteOrders: React.FC = () => {
         {/* Orders list */}
         <Card className="border border-border shadow-sm min-w-0 overflow-hidden">
           <CardHeader className="py-3 px-4 sm:px-5 border-b border-border">
-            <div className="flex items-center justify-between gap-2">
-              <CardTitle className="text-sm font-semibold text-foreground">Orders</CardTitle>
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CardTitle className="text-sm font-semibold text-foreground">Orders</CardTitle>
                 {isRefreshing && (
                   <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                 )}
@@ -1099,6 +1119,34 @@ const WebsiteOrders: React.FC = () => {
                     ? "Loading…"
                     : `${filtered.length} result${filtered.length === 1 ? "" : "s"}`}
                 </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-border p-0.5 self-start">
+                <button
+                  type="button"
+                  onClick={() => setOrdersViewMode("cards")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 text-xs font-medium transition-colors",
+                    viewMode === "cards"
+                      ? "bg-foreground text-background"
+                      : "text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrdersViewMode("table")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 text-xs font-medium transition-colors",
+                    viewMode === "table"
+                      ? "bg-foreground text-background"
+                      : "text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  Table
+                </button>
               </div>
             </div>
           </CardHeader>
@@ -1119,7 +1167,7 @@ const WebsiteOrders: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* Sale-history style cards — no horizontal scroll */}
+                {viewMode === "cards" ? (
                 <div className="grid grid-cols-1 gap-3 bg-muted/30 p-3 sm:p-4 md:grid-cols-2 xl:grid-cols-3">
                   {paged.map((o) => {
                     const allowedStatusOptions = getAllowedStatusOptions(
@@ -1336,6 +1384,221 @@ const WebsiteOrders: React.FC = () => {
                     );
                   })}
                 </div>
+                ) : (
+                <div className="w-full overflow-x-auto">
+                  <Table className="w-full">
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent bg-muted/30">
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold whitespace-nowrap">
+                          Order
+                        </TableHead>
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold whitespace-nowrap">
+                          Customer
+                        </TableHead>
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold whitespace-nowrap hidden lg:table-cell">
+                          Delivery
+                        </TableHead>
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold whitespace-nowrap">
+                          Branch
+                        </TableHead>
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold whitespace-nowrap hidden md:table-cell">
+                          Payment
+                        </TableHead>
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold text-right whitespace-nowrap">
+                          Amount
+                        </TableHead>
+                        <TableHead className="text-[11px] uppercase tracking-wide font-semibold whitespace-nowrap">
+                          Status
+                        </TableHead>
+                        <TableHead className="w-10 pr-3">
+                          <span className="sr-only">Actions</span>
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {paged.map((o) => {
+                        const allowedStatusOptions = getAllowedStatusOptions(
+                          o.status,
+                          o.payment_method,
+                          o.payment_status,
+                        );
+                        const isTerminal = isTerminalOrderStatus(o.status);
+                        const statusStyle = getOrderStatusStyle(o.status);
+                        const ts = new Date(o.created_at);
+                        const itemCount = o.items?.length || 0;
+
+                        return (
+                          <TableRow key={o.id} className="align-top hover:bg-muted/40">
+                            <TableCell className="py-2.5 whitespace-normal max-w-[160px]">
+                              <button
+                                type="button"
+                                onClick={() => viewOrderDetail(o.id)}
+                                className="font-mono text-[12px] font-semibold text-foreground hover:text-primary break-all text-left"
+                              >
+                                {o.order_number}
+                              </button>
+                              <p className="text-[10px] text-muted-foreground mt-0.5 nums">
+                                {ts.toLocaleDateString(undefined, {
+                                  day: "numeric",
+                                  month: "short",
+                                })}
+                                {" · "}
+                                {ts.toLocaleTimeString([], {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </p>
+                              <p className="text-[10px] text-muted-foreground">
+                                {itemCount} item{itemCount === 1 ? "" : "s"}
+                              </p>
+                            </TableCell>
+                            <TableCell className="py-2.5 whitespace-normal max-w-[180px]">
+                              <p className="text-[12px] font-medium break-words">
+                                {o.customer_name?.trim() || "Guest"}
+                              </p>
+                              {o.customer_phone ? (
+                                <p className="text-[10px] text-muted-foreground break-all mt-0.5">
+                                  {o.customer_phone}
+                                </p>
+                              ) : null}
+                              {o.customer_email ? (
+                                <p className="text-[10px] text-muted-foreground break-all">
+                                  {o.customer_email}
+                                </p>
+                              ) : null}
+                              {(o.delivery_city || o.delivery_address) && (
+                                <p className="lg:hidden text-[10px] text-muted-foreground break-words mt-1">
+                                  {[o.delivery_address, o.delivery_city]
+                                    .filter(Boolean)
+                                    .join(", ")}
+                                </p>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-2.5 whitespace-normal max-w-[160px] hidden lg:table-cell">
+                              {o.delivery_city || o.delivery_address ? (
+                                <div>
+                                  {o.delivery_city ? (
+                                    <p className="text-[12px] font-medium break-words">
+                                      {o.delivery_city}
+                                    </p>
+                                  ) : null}
+                                  {o.delivery_address ? (
+                                    <p className="text-[10px] text-muted-foreground break-words mt-0.5">
+                                      {o.delivery_address}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-2.5 whitespace-normal min-w-[130px] max-w-[160px]">
+                              {isAdminUser && o.status !== "CANCELLED" ? (
+                                <Select
+                                  value={o.branch_id || undefined}
+                                  onValueChange={(value) => handleBranchAssign(o.id, value)}
+                                  disabled={isRowBusy(o.id)}
+                                >
+                                  <SelectTrigger className="h-8 text-[11px]">
+                                    <SelectValue placeholder="Branch" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {fulfillmentBranches.map((b) => (
+                                      <SelectItem key={b.id} value={b.id}>
+                                        {b.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              ) : (
+                                <p className="text-[12px] font-medium break-words">
+                                  {o.branch?.name || (
+                                    <span className="text-amber-700">Unassigned</span>
+                                  )}
+                                </p>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-2.5 whitespace-normal hidden md:table-cell max-w-[120px]">
+                              <p className="text-[11px] font-medium break-words">
+                                {formatPaymentMethod(o.payment_method)}
+                              </p>
+                              <PaymentHoldBadge order={o} />
+                            </TableCell>
+                            <TableCell className="py-2.5 text-right whitespace-nowrap">
+                              <span className="text-[12px] font-semibold nums">
+                                {formatRs(o.total_amount)}
+                              </span>
+                            </TableCell>
+                            <TableCell className="py-2.5 whitespace-normal min-w-[120px]">
+                              {isTerminal ? (
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center rounded-md border px-2 py-1 text-[11px] font-semibold",
+                                    statusStyle,
+                                  )}
+                                >
+                                  {formatStatusLabel(o.status)}
+                                </span>
+                              ) : (
+                                <Select
+                                  value={o.status}
+                                  onValueChange={(value) => handleStatusUpdate(o.id, value)}
+                                  disabled={isRowBusy(o.id)}
+                                >
+                                  <SelectTrigger
+                                    className={cn(
+                                      "h-8 w-full text-[11px] font-semibold",
+                                      statusStyle,
+                                    )}
+                                  >
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {allowedStatusOptions.map((status) => (
+                                      <SelectItem key={status} value={status}>
+                                        {formatStatusLabel(status)}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-2.5 pr-2 text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 w-8 p-0"
+                                    aria-label="Order actions"
+                                  >
+                                    <MoreVertical className="h-4 w-4" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-44">
+                                  <DropdownMenuItem onClick={() => viewOrderDetail(o.id)}>
+                                    <Eye className="mr-2 h-4 w-4" />
+                                    View details
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    className="text-destructive focus:text-destructive"
+                                    disabled={isRowBusy(o.id)}
+                                    onClick={() => confirmDelete(o.id)}
+                                  >
+                                    <Trash2 className="mr-2 h-4 w-4" />
+                                    Delete order
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+                )}
 
                 {/* Pagination */}
                 <div className="flex flex-col gap-3 p-4 border-t border-border">
