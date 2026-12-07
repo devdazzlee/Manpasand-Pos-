@@ -480,7 +480,7 @@ export default function BarcodeGenerator() {
         };
       }),
     );
-    void queryClient.invalidateQueries({ queryKey: qk.products.posCatalog });
+    void queryClient.invalidateQueries({ queryKey: ["products", "pos-catalog"] });
   };
 
   const labelBarcodeLastSavedRef = useRef<Map<string, string>>(new Map());

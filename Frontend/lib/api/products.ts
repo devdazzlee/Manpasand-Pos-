@@ -79,32 +79,59 @@ export function fetchProductCostHistory(id: string, signal?: AbortSignal) {
 }
 
 /**
- * The whole sellable POS catalog (active + display-on-pos), fetched once and
- * cached for the session. The selling screen filters this in memory so search
- * and category switches are instant — no per-keystroke server round trip.
- *
- * Hits the slim `/products/pos-catalog` projection (no images / description /
- * brand-supplier-tax joins), returns the entire catalog in one response, and
- * mirrors the raw rows into IndexedDB so a reload / offline start is instant.
+ * The whole sellable POS catalog (active + display-on-pos), fetched once per
+ * billing branch and cached. Stock on each row is for that branch only — never
+ * a company-wide sum. The selling screen filters this in memory so search and
+ * category switches are instant.
  */
-export async function fetchAllPosProducts(): Promise<PosProduct[]> {
+export async function fetchAllPosProducts(branchId?: string | null): Promise<PosProduct[]> {
+  const scope = branchId
+    ? { branch_id: branchId, branchId }
+    : getBranchScopeParam();
   const res = await getList<any>(
     "/products/pos-catalog",
-    cleanParams({ ...getBranchScopeParam() }),
+    cleanParams({ ...scope }),
   );
-  void offlineDB.saveProducts(res.data).catch(() => {});
-  return res.data.map(mapApiProductToStoreProduct);
+  const rows = Array.isArray(res.data) ? res.data : [];
+  // Without a branch, do not surface summed company stock on the till.
+  const mapped = rows.map((raw: any) => {
+    const product = mapApiProductToStoreProduct(raw);
+    if (!scope.branch_id && !scope.branchId) {
+      return {
+        ...product,
+        stock: 0,
+        available_stock: 0,
+        current_stock: 0,
+        reserved_stock: 0,
+      };
+    }
+    return product;
+  });
+  void offlineDB.saveProducts(rows).catch(() => {});
+  return mapped;
 }
 
 /**
  * Last-known POS catalog from IndexedDB — used to paint the sale grid instantly
  * on load while the network copy revalidates in the background.
  */
-export async function readPosCatalogCache(): Promise<PosProduct[]> {
+export async function readPosCatalogCache(branchId?: string | null): Promise<PosProduct[]> {
   try {
     const rows = await offlineDB.getProducts();
     return rows
-      .map((r: any) => mapApiProductToStoreProduct(r.data ?? r))
+      .map((r: any) => {
+        const product = mapApiProductToStoreProduct(r.data ?? r);
+        if (!branchId) {
+          return {
+            ...product,
+            stock: 0,
+            available_stock: 0,
+            current_stock: 0,
+            reserved_stock: 0,
+          };
+        }
+        return product;
+      })
       .filter((p) => p.is_active !== false && p.display_on_pos !== false);
   } catch {
     return [];

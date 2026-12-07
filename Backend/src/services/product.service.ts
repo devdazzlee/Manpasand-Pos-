@@ -1370,11 +1370,22 @@ export class ProductService {
             where.is_featured = is_featured;
         }
 
+        // Out/low filters must use the same branch as the stock numbers shown.
+        // Without this, admin on Dhoraji can hide/show products based on
+        // Bahadurabad qty while the card still shows Dhoraji stock (or vice versa).
         if (stock_status === 'out') {
-            where.NOT = { stock: { some: { current_quantity: { gt: 0 } } } };
+            where.NOT = {
+                stock: {
+                    some: {
+                        ...(branch_id ? { branch_id } : {}),
+                        current_quantity: { gt: 0 },
+                    },
+                },
+            };
         } else if (stock_status === 'low') {
             where.stock = {
                 some: {
+                    ...(branch_id ? { branch_id } : {}),
                     current_quantity: { gt: 0 },
                     minimum_quantity: { gt: 0 },
                 },
@@ -1517,13 +1528,18 @@ export class ProductService {
             const rawStock = (p as any).stock;
             const rawCount = (p as any)._count;
 
-            if (branch_id && rawStock && Array.isArray(rawStock) && rawStock.length > 0) {
-                const stockData = rawStock[0];
-                currentStock = stockData.current_quantity || new Prisma.Decimal(0);
-                reservedStock = stockData.reserved_quantity || new Prisma.Decimal(0);
-                minimumStock = stockData.minimum_quantity || new Prisma.Decimal(0);
-                maximumStock = stockData.maximum_quantity || new Prisma.Decimal(0);
-            } else if (rawStock && Array.isArray(rawStock)) {
+            // When a branch is selected, missing row = 0 for that branch (do not
+            // fall through to summing other branches' rows).
+            if (branch_id) {
+                const stockData =
+                    Array.isArray(rawStock) && rawStock.length > 0 ? rawStock[0] : null;
+                if (stockData) {
+                    currentStock = stockData.current_quantity || new Prisma.Decimal(0);
+                    reservedStock = stockData.reserved_quantity || new Prisma.Decimal(0);
+                    minimumStock = stockData.minimum_quantity || new Prisma.Decimal(0);
+                    maximumStock = stockData.maximum_quantity || new Prisma.Decimal(0);
+                }
+            } else if (Array.isArray(rawStock)) {
                 rawStock.forEach((stockItem: any) => {
                     currentStock = currentStock.plus(stockItem.current_quantity || 0);
                     reservedStock = reservedStock.plus(stockItem.reserved_quantity || 0);
@@ -1532,8 +1548,10 @@ export class ProductService {
                 });
             }
 
+            const { stock: _stockRows, ...rest } = p as any;
+
             return {
-                ...p,
+                ...rest,
                 current_stock: asNumber(currentStock),
                 reserved_stock: asNumber(reservedStock),
                 available_stock: asNumber(currentStock.minus(reservedStock)),

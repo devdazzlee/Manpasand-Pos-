@@ -147,12 +147,15 @@ export const listProducts = asyncHandler(async (req: Request, res: Response) => 
         display_on_website,
         is_featured,
         stock_status,
-        branch_id,
         fetch_all,
     } = req.query;
 
     const stockStatus =
         stock_status === 'out' || stock_status === 'low' ? stock_status : undefined;
+
+    // Same branch rules as POS catalog: branch accounts are locked to JWT
+    // branch; admins may pass branchId/branch_id or omit for all-branch totals.
+    const branchId = resolveBranchId(req);
 
     const result = await productService.listProducts({
         page: Number(page),
@@ -165,7 +168,7 @@ export const listProducts = asyncHandler(async (req: Request, res: Response) => 
         display_on_website: display_on_website ? display_on_website === 'true' : undefined,
         is_featured: is_featured ? is_featured === 'true' : undefined,
         stock_status: stockStatus,
-        branch_id: branch_id as string | undefined,
+        branch_id: branchId,
         fetchAll: fetch_all ? fetch_all === 'true' : false,
         filters: parseProductFilters({
             categoryIds: req.query.categoryIds,

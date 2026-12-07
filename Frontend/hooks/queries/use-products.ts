@@ -56,37 +56,36 @@ export function useProducts(params: ProductQuery, options?: { enabled?: boolean 
 }
 
 /**
- * The full sellable POS catalog, loaded once per session and cached.
+ * The full sellable POS catalog for one billing branch.
  *
- * Stale-while-revalidate against IndexedDB: on first mount the grid paints
- * immediately from the last cached catalog (if any) while the network copy
- * fetches in the background. `fetchAllPosProducts` writes each fresh copy back
- * to IndexedDB. The screen filters this list in memory, so product search and
- * category switches are instant instead of one server round trip per keystroke.
+ * Stock numbers are always that branch's on-hand qty — never an all-branch sum.
+ * Pass `branchId` from the New Sale branch picker (or the locked JWT branch).
  */
-export function useAllPosProducts(options?: { enabled?: boolean }) {
+export function useAllPosProducts(options?: { enabled?: boolean; branchId?: string | null }) {
   const qc = useQueryClient();
   const enabled = options?.enabled ?? true;
+  const branchId = options?.branchId?.trim() || null;
+  const catalogKey = qk.products.posCatalog(branchId);
 
   // Seed from the offline cache once, if React Query has nothing yet. Marked
   // stale (updatedAt: 0) so the network revalidation still runs on mount.
   useEffect(() => {
     if (!enabled) return;
-    if (qc.getQueryData(qk.products.posCatalog)) return;
+    if (qc.getQueryData(catalogKey)) return;
     let cancelled = false;
-    readPosCatalogCache().then((cached) => {
+    readPosCatalogCache(branchId).then((cached) => {
       if (cancelled || cached.length === 0) return;
-      if (qc.getQueryData(qk.products.posCatalog)) return;
-      qc.setQueryData(qk.products.posCatalog, cached, { updatedAt: 0 });
+      if (qc.getQueryData(catalogKey)) return;
+      qc.setQueryData(catalogKey, cached, { updatedAt: 0 });
     });
     return () => {
       cancelled = true;
     };
-  }, [qc, enabled]);
+  }, [qc, enabled, catalogKey, branchId]);
 
   const query = useQuery({
-    queryKey: qk.products.posCatalog,
-    queryFn: () => fetchAllPosProducts(),
+    queryKey: catalogKey,
+    queryFn: () => fetchAllPosProducts(branchId),
     staleTime: 5 * 60_000,
     gcTime: 30 * 60_000,
     enabled,

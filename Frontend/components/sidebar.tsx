@@ -598,7 +598,7 @@ const filterMenuSectionsByRole = (role: UserRole | null): SidebarMenuSection[] =
     "today-cash-sales",
     "product-assembly",
   ]);
-  // View-only account: products and stock screens only (+ assembly history).
+  // View-only account: products and stock screens (+ full product assembly).
   const VIEWER_TABS = new Set(["inventory", "stock-view", "stock-quantity-report", "product-assembly"]);
   const roleAllows = (roles?: UserRole[]) => {
     if (!roles) return role !== "CASHIER";

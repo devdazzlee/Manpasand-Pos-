@@ -78,6 +78,7 @@ import { nextSaleNumber } from "@/lib/offline/device";
 import { uuidv7 } from "@/lib/offline/ids";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useAllPosProducts } from "@/hooks/queries/use-products";
+import { useSaleStock } from "@/lib/offline/sale-stock";
 import { useCategories } from "@/hooks/queries/use-categories";
 import { useCustomers, useCustomerMutations, useCustomerLoyaltyStatus } from "@/hooks/queries/use-customers";
 import { printReceiptViaServer, type ReceiptData } from "@/lib/print-server";
@@ -804,10 +805,33 @@ export function NewSale() {
   // category switches filter it in memory (see `filteredProducts` below), so
   // they are instant — no server round trip per keystroke.
   const {
-    products,
+    products: catalogProducts,
     isFirstLoad: productsLoading,
     isRefreshing: productsRefreshing,
-  } = useAllPosProducts();
+  } = useAllPosProducts({ branchId: selectedBranchId || null });
+  const saleStock = useSaleStock(selectedBranchId || undefined);
+  // Overlay live per-branch stock so the till never shows another location's qty.
+  const products = useMemo(() => {
+    if (!selectedBranchId) {
+      return catalogProducts.map((p) => ({
+        ...p,
+        stock: 0,
+        available_stock: 0,
+        current_stock: 0,
+      }));
+    }
+    if (!saleStock.loaded) return catalogProducts;
+    return catalogProducts.map((p) => {
+      const live = saleStock.stock[p.id];
+      if (live == null) return p;
+      return {
+        ...p,
+        stock: live,
+        available_stock: live,
+        current_stock: live,
+      };
+    });
+  }, [catalogProducts, saleStock.loaded, saleStock.stock, selectedBranchId]);
 
   const { customers, isLoading: customersLoading } = useCustomers({
     search: customerSearch || undefined,

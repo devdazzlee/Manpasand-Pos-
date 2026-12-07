@@ -83,39 +83,36 @@ export function usePrinterSettings() {
         setPrinters(list);
 
         setSettings((prev) => {
-          const defaultP = list.find((p) => p.isDefault) || list[0];
+          // Keep the user's Printer Settings picks. Only fill a blank slot
+          // (first setup). Never overwrite a saved choice just because the
+          // printer list refreshed after login — even if that name is missing
+          // from the live list for a moment (print server slow / offline).
           const updated = { ...prev };
+          let changed = false;
 
-          // A saved selection can go stale — the printer might have been
-          // uninstalled, or (before the server started filtering them out)
-          // it might have been a virtual printer like "Microsoft Print to
-          // PDF", which always pops a native Save dialog and can never
-          // support unattended auto-print. Re-pick a real default instead
-          // of trusting a name that no longer exists in the current list.
-          const receiptStillValid =
-            !!prev.receiptPrinter && list.some((p) => p.name === prev.receiptPrinter);
-          const barcodeStillValid =
-            !!prev.barcodePrinter && list.some((p) => p.name === prev.barcodePrinter);
-
-          if (!receiptStillValid) {
+          if (!prev.receiptPrinter) {
             const receipt =
               list.find(isReceiptPrinter) ||
-              list.find((p) => p.languageHint === 'escpos') ||
-              defaultP;
-            if (receipt) updated.receiptPrinter = receipt.name;
+              list.find((p) => p.languageHint === "escpos") ||
+              list.find((p) => p.isDefault) ||
+              list[0];
+            if (receipt) {
+              updated.receiptPrinter = receipt.name;
+              changed = true;
+            }
           }
-          if (!barcodeStillValid) {
+          if (!prev.barcodePrinter) {
             const labelPrinter =
               list.find(isLabelPrinter) ||
-              list.find((p) => p.languageHint === 'epl' || p.languageHint === 'zpl') ||
-              defaultP;
-            if (labelPrinter) updated.barcodePrinter = labelPrinter.name;
+              list.find((p) => p.languageHint === "epl" || p.languageHint === "zpl");
+            if (labelPrinter) {
+              updated.barcodePrinter = labelPrinter.name;
+              changed = true;
+            }
           }
 
-          if (updated.receiptPrinter !== prev.receiptPrinter || updated.barcodePrinter !== prev.barcodePrinter) {
-            persistSettings(updated);
-          }
-          return updated;
+          if (changed) persistSettings(updated);
+          return changed ? updated : prev;
         });
       }
     } catch (err) {

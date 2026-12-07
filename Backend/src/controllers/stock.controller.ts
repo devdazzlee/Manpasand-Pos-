@@ -4,18 +4,35 @@ import { ApiResponse } from "../utils/apiResponse";
 import { StockService } from "../services/stock.service";
 import { AppError } from "../utils/apiError";
 import { parseProductFilters } from '../utils/product-filters';
+import { resolveBranchId } from '../utils/resolveBranchId';
 
 const stockService = new StockService();
 
 const createStockController = asyncHandler(async (req: Request, res: Response) => {
     console.log("User ID:", req.user?.id, req.user?.role);
-    
-    const stock = await stockService.createStock({ ...req.body, createdBy: req.user!.id });
+    const lockedBranch = resolveBranchId(req);
+    const body = {
+        ...req.body,
+        // Branch accounts can only stock their own location.
+        ...(lockedBranch && req.user?.role !== 'ADMIN' && req.user?.role !== 'SUPER_ADMIN'
+            ? { branchId: lockedBranch }
+            : {}),
+        createdBy: req.user!.id,
+    };
+    const stock = await stockService.createStock(body);
     new ApiResponse(stock, "Stock added successfully", 201).send(res);
 });
 
 const adjustStockController = asyncHandler(async (req: Request, res: Response) => {
-    const stock = await stockService.adjustStock({ ...req.body, createdBy: req.user!.id });
+    const lockedBranch = resolveBranchId(req);
+    const body = {
+        ...req.body,
+        ...(lockedBranch && req.user?.role !== 'ADMIN' && req.user?.role !== 'SUPER_ADMIN'
+            ? { branchId: lockedBranch }
+            : {}),
+        createdBy: req.user!.id,
+    };
+    const stock = await stockService.adjustStock(body);
     new ApiResponse(stock, "Stock adjusted successfully").send(res);
 });
 
@@ -25,7 +42,12 @@ const transferStockController = asyncHandler(async (req: Request, res: Response)
 });
 
 const getStocksController = asyncHandler(async (req: Request, res: Response) => {
-    const branchId = req.query.branchId as string;
+    // Same rules as products: JWT branch for shop users; admin may pass branchId.
+    const branchId =
+        resolveBranchId(req) ||
+        (req.query.branchId as string | undefined) ||
+        (req.query.branch_id as string | undefined) ||
+        "";
     const page = Number(req.query.page) || 1;
     const limit = Number(req.query.limit) || 20;
     const search = req.query.search as string | undefined;

@@ -24,14 +24,15 @@ declare global {
 // session. Tokens are issued without expiry (see auth.service.ts), so a user
 // stays logged in until they explicitly clear the token on the client.
 /**
- * INVENTORY_VIEWER is read-only: it may only GET product / stock data (plus the
- * lookups those screens need) and log out or change its own password. Checked
- * here so every route that authenticates is covered, whatever its role list.
+ * INVENTORY_VIEWER is read-only on products/stock, except product assembly —
+ * every role (including viewer) may list and create assemblies. Also allowed:
+ * logout and change-password. Checked here so every authenticated route is covered.
  */
 const VIEWER_READ_PREFIXES = [
   '/products',
   '/stock',
   '/stock-quantity-report',
+  '/stock-assemblies',
   '/categories',
   '/subcategories',
   '/brands',
@@ -43,12 +44,20 @@ const VIEWER_READ_PREFIXES = [
   '/auth/me',
 ];
 const VIEWER_WRITE_PATHS = ['/auth/logout', '/auth/change-password'];
+/** Full read+write for inventory viewer on these prefixes (any HTTP method). */
+const VIEWER_FULL_ACCESS_PREFIXES = ['/stock-assemblies'];
 const apiPath = (req: Request) => (req.baseUrl + req.path).replace(/^\/api\/v\d+/, '').replace(/\/+$/, '') || '/';
+const pathMatchesPrefix = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 const viewerMayRead = (req: Request) => {
   const path = apiPath(req);
-  return ['GET', 'HEAD', 'OPTIONS'].includes(req.method) && VIEWER_READ_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));
+  return ['GET', 'HEAD', 'OPTIONS'].includes(req.method) && VIEWER_READ_PREFIXES.some((p) => pathMatchesPrefix(path, p));
 };
-const viewerAllowed = (req: Request) => viewerMayRead(req) || VIEWER_WRITE_PATHS.includes(apiPath(req));
+const viewerMayAssemble = (req: Request) => {
+  const path = apiPath(req);
+  return VIEWER_FULL_ACCESS_PREFIXES.some((p) => pathMatchesPrefix(path, p));
+};
+const viewerAllowed = (req: Request) =>
+  viewerMayRead(req) || viewerMayAssemble(req) || VIEWER_WRITE_PATHS.includes(apiPath(req));
 
 /**
  * Roles that work inside exactly one branch. For these users the branch is a
@@ -84,8 +93,10 @@ const lockRequestToBranch = (req: Request, branchId: string) => {
 
 /**
  * Branch accounts get view-only inventory: they can see their branch's stock,
- * stock-ins, transfers, stock-outs and adjustments, but every change to
- * products or stock is made centrally (admin / warehouse / purchase roles).
+ * stock-ins, transfers, stock-outs and adjustments, but most product/stock
+ * changes are made centrally (admin / warehouse / purchase roles).
+ * Exception: product assembly (/stock-assemblies) — branch tills may combine
+ * components into finished goods; gated by inventory.assemble permission.
  * Selling still moves stock — that goes through /sale, not these routes.
  */
 const BRANCH_READONLY_INVENTORY_PREFIXES = [
@@ -93,7 +104,7 @@ const BRANCH_READONLY_INVENTORY_PREFIXES = [
   '/stock',
   '/stock-out',
   '/stock-adjustments',
-  '/stock-assemblies',
+  // /stock-assemblies intentionally omitted — branch roles may assemble
   '/stock-imports',
   '/purchases',
   '/purchase-orders',

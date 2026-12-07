@@ -18,6 +18,8 @@ import {
   type WebsiteOrdersQuery,
   type WebsiteOrderRecord,
 } from "@/lib/api/website-orders";
+import { getActiveBranchScope } from "@/lib/branch-scope";
+import { getSession } from "@/lib/session";
 
 const EMPTY: WebsiteOrderRecord[] = [];
 
@@ -53,8 +55,23 @@ export function useWebsiteOrderMutations() {
 
   return {
     setStatus: useMutation({
-      mutationFn: ({ id, status }: { id: string; status: string }) =>
-        updateWebsiteOrderStatus(id, status),
+      mutationFn: ({
+        id,
+        status,
+        branchId: overrideBranchId,
+      }: {
+        id: string;
+        status: string;
+        /** Explicit fulfillment branch (admin picker). Overrides header scope. */
+        branchId?: string | null;
+      }) => {
+        const session = getSession();
+        const branchId =
+          overrideBranchId !== undefined
+            ? overrideBranchId
+            : getActiveBranchScope() || session.branchId || null;
+        return updateWebsiteOrderStatus(id, status, branchId);
+      },
       onSuccess: invalidate,
     }),
     reopen: useMutation({

@@ -15,6 +15,9 @@ const createOrderSchema = z.object({
 const updateOrderStatusSchema = z.object({
   body: z.object({
     status: z.enum(['PENDING', 'PROCESSING', 'COMPLETED', 'CANCELLED']),
+    /** Optional — admin header scope; branch accounts are forced from JWT. */
+    branch_id: z.string().uuid().optional(),
+    branchId: z.string().uuid().optional(),
   }),
 });
 

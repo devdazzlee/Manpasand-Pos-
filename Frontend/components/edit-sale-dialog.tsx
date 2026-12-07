@@ -48,6 +48,7 @@ export type EditableSale = {
   payment_method: string;
   payment_status?: string;
   status: string;
+  branch_id?: string | null;
   notes?: string | null;
   discount_amount?: string | number | null;
   payment_received?: string | number | null;
@@ -166,7 +167,10 @@ export function EditSaleDialog({ sale, open, onOpenChange, onUpdated }: Props) {
   const { customers, fetchCustomers } = usePosData();
   // Full sellable catalog (not the store's capped 20-item page) so "Add
   // product" search actually searches every product, not just the first page.
-  const { products, isFirstLoad: productsLoading } = useAllPosProducts({ enabled: open });
+  const { products, isFirstLoad: productsLoading } = useAllPosProducts({
+    enabled: open,
+    branchId: sale?.branch_id ?? null,
+  });
   const [loadingSale, setLoadingSale] = useState(false);
   const [saving, setSaving] = useState(false);
   const [productQuery, setProductQuery] = useState("");

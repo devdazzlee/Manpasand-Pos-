@@ -41,8 +41,17 @@ export function fetchWebsiteOrderById(
   return getOne<WebsiteOrderRecord>(`/guest/order/${id}`, { signal });
 }
 
-export function updateWebsiteOrderStatus(id: string, status: string) {
-  return apiClient.patch(`/order/${id}/status`, { status }).then((r) => r.data);
+export function updateWebsiteOrderStatus(
+  id: string,
+  status: string,
+  branchId?: string | null,
+) {
+  return apiClient
+    .patch(`/order/${id}/status`, {
+      status,
+      ...(branchId ? { branch_id: branchId, branchId } : {}),
+    })
+    .then((r) => r.data);
 }
 
 export function reopenWebsiteOrder(id: string) {

@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useScopedBranch } from "@/lib/branch-scope";
 import { isAdminRole, normalizeBranchId } from "@/lib/branch-utils";
-import { isReadOnlyRole } from "@/lib/role-utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -93,9 +92,7 @@ const DEFAULT_FORM = {
 };
 
 export function ProductAssembly() {
-  // Branch/cashier accounts may assemble; only the inventory viewer stays view-only.
-  const readOnly =
-    typeof window !== "undefined" && isReadOnlyRole(localStorage.getItem("role"));
+  // Every signed-in role can assemble — no view-only mode on this tab.
   const { products, categories, branches, productsLoading, branchesLoading, fetchProducts, fetchBranches } =
     usePosData();
 
@@ -264,7 +261,6 @@ export function ProductAssembly() {
     !!normalizeBranchId(localStorage.getItem("branch"));
 
   const openNew = () => {
-    if (readOnly) return;
     setForm({
       ...DEFAULT_FORM,
       branchId: defaultAssemblyBranchId(),
@@ -354,12 +350,10 @@ export function ProductAssembly() {
             stock; the finished product is stocked in.
           </p>
         </div>
-        {!readOnly ? (
-          <Button onClick={openNew} className="h-10 shrink-0 gap-2">
-            <Combine className="h-4 w-4" />
-            Assemble products
-          </Button>
-        ) : null}
+        <Button onClick={openNew} className="h-10 shrink-0 gap-2">
+          <Combine className="h-4 w-4" />
+          Assemble products
+        </Button>
       </div>
 
       <Card className="overflow-hidden border-slate-200 shadow-sm">
@@ -444,12 +438,10 @@ export function ProductAssembly() {
                 Assemble a finished product from components to see history here.
               </p>
             </div>
-            {!readOnly ? (
-              <Button onClick={openNew} className="mt-1 gap-2">
-                <Plus className="h-4 w-4" />
-                Assemble products
-              </Button>
-            ) : null}
+            <Button onClick={openNew} className="mt-1 gap-2">
+              <Plus className="h-4 w-4" />
+              Assemble products
+            </Button>
           </div>
         ) : (
           <div className="overflow-x-auto">

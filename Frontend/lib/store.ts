@@ -174,7 +174,60 @@ const CACHE_DURATION = 5 * 60 * 1000
 
 let categoriesFetchInFlight: Promise<void> | null = null
 
+/** Branch the UI is currently viewing (admin switcher or locked JWT branch). */
+function viewerBranchIdForStock(): string | null {
+  try {
+    const scoped = getActiveBranchScope()
+    if (scoped) return scoped
+
+    const role = localStorage.getItem("role")
+    if (role === "ADMIN" || role === "SUPER_ADMIN") return null
+
+    const branchStr = localStorage.getItem("branch")
+    if (!branchStr || branchStr === "Not Found") return null
+    try {
+      const branchObj = JSON.parse(branchStr)
+      return branchObj?.id || branchStr
+    } catch {
+      return branchStr
+    }
+  } catch {
+    return null
+  }
+}
+
 const aggregateStockFields = (item: any) => {
+  // Detail endpoints return raw per-branch `stock` rows without available_stock.
+  // Always prefer scoped rows when present so a save/toggle cannot overwrite the
+  // list with an all-branch total while the header is on one branch.
+  const rows = Array.isArray(item.stock) ? item.stock : null
+  if (rows) {
+    const branchId = viewerBranchIdForStock()
+    const scoped = branchId
+      ? rows.filter((row: any) => String(row.branch_id) === String(branchId))
+      : rows
+
+    let current = 0
+    let reserved = 0
+    let minimum = 0
+    let maximum = 0
+    for (const row of scoped) {
+      current += Number(row.current_quantity ?? 0)
+      reserved += Number(row.reserved_quantity ?? 0)
+      minimum += Number(row.minimum_quantity ?? 0)
+      maximum += Number(row.maximum_quantity ?? 0)
+    }
+    const available = current - reserved
+    return {
+      stock: available,
+      current_stock: current,
+      available_stock: available,
+      reserved_stock: reserved,
+      minimum_stock: minimum,
+      maximum_stock: maximum,
+    }
+  }
+
   if (item.available_stock != null || item.current_stock != null) {
     return {
       stock: item.available_stock ?? item.current_stock ?? 0,
@@ -186,27 +239,13 @@ const aggregateStockFields = (item: any) => {
     }
   }
 
-  const rows = Array.isArray(item.stock) ? item.stock : []
-  let current = 0
-  let reserved = 0
-  let minimum = 0
-  let maximum = 0
-
-  for (const row of rows) {
-    current += Number(row.current_quantity ?? 0)
-    reserved += Number(row.reserved_quantity ?? 0)
-    minimum += Number(row.minimum_quantity ?? 0)
-    maximum += Number(row.maximum_quantity ?? 0)
-  }
-
-  const available = current - reserved
   return {
-    stock: available,
-    current_stock: current,
-    available_stock: available,
-    reserved_stock: reserved,
-    minimum_stock: minimum,
-    maximum_stock: maximum,
+    stock: 0,
+    current_stock: 0,
+    available_stock: 0,
+    reserved_stock: 0,
+    minimum_stock: 0,
+    maximum_stock: 0,
   }
 }
 
@@ -365,21 +404,22 @@ export const useStore = create<StoreState>()(
             }
           }
           
-          const userRole = localStorage.getItem("role")
-          const isAdmin = userRole === "ADMIN" || userRole === "SUPER_ADMIN"
-          
-          let branchId = null
-          if (!isAdmin) {
-            try {
-              const branchStr = localStorage.getItem("branch")
-              if (branchStr && branchStr !== "Not Found") {
-                const branchObj = JSON.parse(branchStr)
-                branchId = branchObj.id || branchStr
-              }
-            } catch (e) {
-              branchId = localStorage.getItem("branch")
-              if (branchId === "Not Found") {
-                branchId = null
+          // Admin: header branch switcher. Branch accounts: locked JWT branch.
+          // Always send it explicitly so stock never silently becomes an all-branch sum.
+          let branchId: string | null = getActiveBranchScope()
+          if (!branchId) {
+            const userRole = localStorage.getItem("role")
+            const isAdmin = userRole === "ADMIN" || userRole === "SUPER_ADMIN"
+            if (!isAdmin) {
+              try {
+                const branchStr = localStorage.getItem("branch")
+                if (branchStr && branchStr !== "Not Found") {
+                  const branchObj = JSON.parse(branchStr)
+                  branchId = branchObj.id || branchStr
+                }
+              } catch {
+                const raw = localStorage.getItem("branch")
+                branchId = raw && raw !== "Not Found" ? raw : null
               }
             }
           }
@@ -387,7 +427,7 @@ export const useStore = create<StoreState>()(
           const params: Record<string, any> = {
             page,
             limit,
-            ...(branchId && !isAdmin ? { branch_id: branchId } : {}),
+            ...(branchId ? { branch_id: branchId, branchId } : {}),
           }
 
           if (force) params._t = Date.now()

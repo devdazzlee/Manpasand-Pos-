@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { validate } from '../middleware/validation.middleware';
 import { authenticate, authorize } from '../middleware/auth.middleware';
-import { requirePermission } from '../middleware/permission.middleware';
 import {
   createAssembly,
   listAssemblies,
@@ -29,7 +28,8 @@ router.use(
   ]),
 );
 
-router.post('/', validate(createAssemblySchema), requirePermission('inventory.assemble'), createAssembly);
+// All authenticated roles on this router may assemble — no further permission gate.
+router.post('/', validate(createAssemblySchema), createAssembly);
 router.get('/', validate(listAssembliesSchema), listAssemblies);
 router.get('/:id', validate(getAssemblySchema), getAssembly);
 

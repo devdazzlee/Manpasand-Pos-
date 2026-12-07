@@ -23,7 +23,9 @@ export const qk = {
     list: (params: ListParams = {}) => ["products", "list", params] as const,
     detail: (id: string) => ["products", "detail", id] as const,
     bestSelling: ["products", "best-selling"] as const,
-    posCatalog: ["products", "pos-catalog"] as const,
+    /** Catalog stock is per branch — never share one cache across locations. */
+    posCatalog: (branchId?: string | null) =>
+      ["products", "pos-catalog", branchId || "none"] as const,
   },
   customers: {
     all: ["customers"] as const,

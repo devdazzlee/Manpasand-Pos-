@@ -46,7 +46,14 @@ const getMyOrderById = asyncHandler(async (req: Request, res: Response) => {
 });
 
 const updateOrderStatus = asyncHandler(async (req: Request, res: Response) => {
-  const order = await orderService.updateOrderStatus(req.params.orderId, req.body.status);
+  const role = req.user?.role;
+  const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
+  // Branch accounts claim with their JWT branch; admins use header/query scope when set.
+  const claimedByBranchId = resolveBranchId(req) || (req.user?.branch_id as string | undefined);
+  const order = await orderService.updateOrderStatus(req.params.orderId, req.body.status, {
+    claimedByBranchId,
+    isAdmin,
+  });
   new ApiResponse(order, 'Order status updated successfully').send(res);
 });
 

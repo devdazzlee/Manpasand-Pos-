@@ -92,6 +92,7 @@ import {
 import apiClient from "@/lib/apiClient"
 import { usePosData } from "@/hooks/use-pos-data"
 import { usePosBranch } from "@/hooks/use-pos-branch"
+import { useBranchScope } from "@/lib/branch-scope"
 import { cn } from "@/lib/utils"
 import { formatMoneyDisplay } from "@/lib/money"
 import {
@@ -1066,39 +1067,27 @@ const ProductForm = ({
           </div>
         </div>
 
-        {/* Stock — optional, per branch. When set, fires a POST /stock per
-            branch after the product save succeeds (adds to existing branch
-            stock + logs a movement). Each branch gets its own quantity —
-            checking multiple branches does NOT clone one number into all of
-            them. */}
+        {/* Opening stock — optional, ONE branch at a time. Never fan the same
+            qty into every location (that made stock "appear everywhere").
+            Move stock between shops with Transfers / Stock In. */}
         {(() => {
-          const allChecked =
-            branchOptions.length > 0 && stockBranchIds.length === branchOptions.length
-          const someChecked = stockBranchIds.length > 0 && !allChecked
           const triggerLabel =
             branchOptions.length === 0
               ? "No branches available"
               : stockBranchIds.length === 0
-                ? "Select branches"
-                : allChecked
-                  ? `All branches (${branchOptions.length})`
-                  : stockBranchIds.length === 1
-                    ? branchOptions.find((b) => b.id === stockBranchIds[0])?.name ||
-                      "1 branch"
-                    : `${stockBranchIds.length} branches selected`
+                ? "Select a branch"
+                : stockBranchIds.length === 1
+                  ? branchOptions.find((b) => b.id === stockBranchIds[0])?.name ||
+                    "1 branch"
+                  : `${stockBranchIds.length} branches selected`
 
           const toggleBranch = (id: string, checked: boolean) => {
             if (checked) {
-              if (!stockBranchIds.includes(id)) {
-                setStockBranchIds([...stockBranchIds, id])
-              }
+              // Single-select: only one destination for opening stock.
+              setStockBranchIds([id])
             } else {
               setStockBranchIds(stockBranchIds.filter((x) => x !== id))
             }
-          }
-
-          const toggleAll = (checked: boolean) => {
-            setStockBranchIds(checked ? branchOptions.map((b) => b.id) : [])
           }
 
           const qtyRawKey = (branchId: string) => `stock_qty_${branchId}`
@@ -1120,7 +1109,7 @@ const ProductForm = ({
           return (
         <div className="space-y-3">
           <div>
-            <Label>Branches</Label>
+            <Label>Stock branch</Label>
             <Popover>
               <PopoverTrigger asChild>
                 <Button
@@ -1135,22 +1124,9 @@ const ProductForm = ({
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-[--radix-popover-trigger-width] p-2" align="start">
-                <div className="flex items-center gap-2 px-2 py-1.5 border-b mb-1">
-                  <Checkbox
-                    id="stock-branch-all"
-                    checked={allChecked || (someChecked && "indeterminate")}
-                    onCheckedChange={(checked) => toggleAll(checked === true)}
-                  />
-                  <Label
-                    htmlFor="stock-branch-all"
-                    className="text-sm font-semibold cursor-pointer flex-1"
-                  >
-                    All branches
-                  </Label>
-                  <span className="text-xs text-gray-500">
-                    {stockBranchIds.length}/{branchOptions.length}
-                  </span>
-                </div>
+                <p className="px-2 py-1.5 text-[11px] text-gray-500 border-b mb-1">
+                  Opening qty goes to one branch only. Use Transfer to move stock.
+                </p>
                 <div className="max-h-56 overflow-y-auto">
                   {branchOptions.map((b) => {
                     const checked = stockBranchIds.includes(b.id)
@@ -1239,8 +1215,8 @@ const ProductForm = ({
                 })}
               </div>
               <p className="text-xs text-gray-500 mt-1">
-                Optional per branch — leave a quantity empty to skip that branch.
-                Entering a number adds to that branch&apos;s existing stock.
+                Optional — adds only to the branch above. Other shops stay unchanged
+                until you Transfer or Stock In there.
               </p>
             </div>
           )}
@@ -1490,6 +1466,7 @@ export default function Inventory() {
   // Branch context — used for the optional "Add Stock" field in the product
   // form. Stock is per-branch, so we need to know which branch to write to.
   const { branches: posBranches, selectedBranchId } = usePosBranch()
+  const { branchId: scopeBranchId } = useBranchScope()
 
   // Product cards are derived from the global store — single source of truth.
   const [currentPage, setCurrentPage] = useState(1)
@@ -1806,15 +1783,16 @@ export default function Inventory() {
     searchTerm,
     catalogFilters,
     statusFilter,
+    scopeBranchId,
   ])
 
-  // Seed the stock branch selection from the user's current POS branch the
-  // first time we know it. Don't clobber an explicit user pick afterwards.
+  // Seed opening-stock destination from header scope, then POS branch.
+  // One branch only — never default to "all locations".
   useEffect(() => {
-    if (stockBranchIds.length === 0 && selectedBranchId) {
-      setStockBranchIds([selectedBranchId])
-    }
-  }, [selectedBranchId, stockBranchIds.length])
+    if (stockBranchIds.length > 0) return
+    const preferred = scopeBranchId || selectedBranchId
+    if (preferred) setStockBranchIds([preferred])
+  }, [selectedBranchId, scopeBranchId, stockBranchIds.length])
 
   const filteredProductsAll = useMemo(() => {
     const filtered = [...globalProducts]
@@ -3258,11 +3236,11 @@ export default function Inventory() {
                           </TableHead>
                           {!hideCost && (
                           <TableHead className="w-[11%] px-3 text-right text-xs font-semibold text-gray-600">
-                            Purchase
+                            Buy rate
                           </TableHead>
                           )}
                           <TableHead className="w-[11%] px-3 text-right text-xs font-semibold text-gray-600">
-                            Sales
+                            Sell rate
                           </TableHead>
                           <TableHead className="w-[10%] px-3 text-xs font-semibold text-gray-600">
                             Status
@@ -3392,12 +3370,12 @@ export default function Inventory() {
                             </div>
                             {!hideCost && (
                             <div>
-                              <p className="text-[10px] uppercase text-gray-500 font-medium">Purchase</p>
+                              <p className="text-[10px] uppercase text-gray-500 font-medium">Buy rate</p>
                               <p className="text-sm font-semibold tabular-nums">{formatRs(product.purchase_rate)}</p>
                             </div>
                             )}
                             <div>
-                              <p className="text-[10px] uppercase text-gray-500 font-medium">Sales</p>
+                              <p className="text-[10px] uppercase text-gray-500 font-medium">Sell rate</p>
                               <p className="text-sm font-semibold tabular-nums text-blue-700">
                                 {formatRs(product.sales_rate_exc_dis_and_tax)}
                               </p>
@@ -3479,14 +3457,14 @@ export default function Inventory() {
                             </div>
                             {!hideCost && (
                             <div>
-                              <p className="text-[10px] font-medium uppercase tracking-wide text-gray-500">Purchase</p>
+                              <p className="text-[10px] font-medium uppercase tracking-wide text-gray-500">Buy rate</p>
                               <p className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">
                                 {formatRs(product.purchase_rate)}
                               </p>
                             </div>
                             )}
                             <div>
-                              <p className="text-[10px] font-medium uppercase tracking-wide text-gray-500">Sales</p>
+                              <p className="text-[10px] font-medium uppercase tracking-wide text-gray-500">Sell rate</p>
                               <p className="mt-0.5 text-sm font-semibold tabular-nums text-blue-700">
                                 {formatRs(product.sales_rate_exc_dis_and_tax)}
                               </p>

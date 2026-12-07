@@ -23,9 +23,9 @@ const KNOWN_ROLES: UserRole[] = [
 export const isReadOnlyRole = (role?: string | null) => role === "INVENTORY_VIEWER";
 
 /**
- * Inventory screens are view-only for this role: the inventory viewer, and
- * branch accounts (manager / supervisor / cashier), whose stock is changed
- * centrally. The server enforces the same rule; this only hides the controls.
+ * Most inventory screens are view-only for: the inventory viewer, and branch
+ * accounts (manager / supervisor / cashier), whose stock is changed centrally.
+ * Product assembly is not view-only — every role can assemble on that tab.
  */
 export const isInventoryReadOnly = (role?: string | null) =>
   role === "INVENTORY_VIEWER" || role === "BRANCH_MANAGER" || role === "SUPERVISOR" || role === "CASHIER";

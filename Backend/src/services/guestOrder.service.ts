@@ -72,8 +72,20 @@ class GuestOrderService {
       .map((item) => this.resolveItemProductId(item))
       .filter((id): id is string => Boolean(id));
 
+    // Website fulfillment is warehouse-only — do not decrement retail branches.
+    const warehouse = await prisma.branch.findFirst({
+      where: { branch_type: 'WAREHOUSE', is_active: true },
+      orderBy: { created_at: 'asc' },
+      select: { id: true },
+    });
+    if (!warehouse) {
+      console.warn('No warehouse branch — website order stock updates skipped.');
+      return;
+    }
+    const fulfillBranchId = warehouse.id;
+
     const stockRecords = await prisma.stock.findMany({
-      where: { product_id: { in: productIds } },
+      where: { product_id: { in: productIds }, branch_id: fulfillBranchId },
     });
 
     for (const item of items) {
@@ -81,36 +93,36 @@ class GuestOrderService {
       if (!productId) continue;
 
       const product = products.find((p) => p.id === productId);
-      const stock = stockRecords.find((s) => s.product_id === productId);
-      if (!stock || !product) {
-        if (product) {
-          console.warn(
-            `No stock record found for product ${product.name} (${product.id}). Order will proceed without stock update.`,
-          );
-        }
-        continue;
-      }
+      if (!product) continue;
 
+      const stock = stockRecords.find((s) => s.product_id === productId);
       const qty = new Prisma.Decimal(item.quantity);
+      const previous = stock?.current_quantity ?? new Prisma.Decimal(0);
+      const next = previous.minus(qty);
       try {
         await prisma.$transaction([
-          prisma.stock.update({
+          prisma.stock.upsert({
             where: {
               product_id_branch_id: {
                 product_id: product.id,
-                branch_id: stock.branch_id,
+                branch_id: fulfillBranchId,
               },
             },
-            data: { current_quantity: { decrement: qty } },
+            create: {
+              product_id: product.id,
+              branch_id: fulfillBranchId,
+              current_quantity: next,
+            },
+            update: { current_quantity: { decrement: qty } },
           }),
           prisma.stockMovement.create({
             data: {
               product: { connect: { id: product.id } },
-              branch: { connect: { id: stock.branch_id } },
+              branch: { connect: { id: fulfillBranchId } },
               movement_type: 'SALE',
               quantity_change: qty.negated(),
-              previous_qty: stock.current_quantity,
-              new_qty: stock.current_quantity.minus(qty),
+              previous_qty: previous,
+              new_qty: next,
             },
           }),
         ]);
@@ -296,6 +308,7 @@ class GuestOrderService {
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: {
+          branch: { select: { id: true, name: true, code: true, address: true } },
           items: {
             include: {
               product: { include: { unit: true } },
@@ -322,6 +335,7 @@ class GuestOrderService {
         customer_name: { not: null },
       },
       include: {
+        branch: { select: { id: true, name: true, code: true, address: true } },
         items: {
           include: {
             product: { include: { unit: true } },

@@ -123,11 +123,16 @@ export default function Home() {
       // Proceed with local cleanup even if backend call fails
     }
 
-    // Wipe every bit of session/UI state so nothing from this account leaks
-    // into the next login on this device — except the user's explicit
-    // "remember me" / "save password" opt-in, which is meant to survive
-    // logout by design (that's the whole point of those checkboxes).
-    const preserveKeys = ["rememberMe", "savedUsername", "rememberPassword", "savedPassword"];
+    // Wipe session/UI state so the next login doesn't inherit another
+    // account's data — except device preferences that should stick until
+    // the user changes them (remember-me, and printer picks from Printer Settings).
+    const preserveKeys = [
+      "rememberMe",
+      "savedUsername",
+      "rememberPassword",
+      "savedPassword",
+      "pos_printer_settings", // receipt + barcode printer; not account-specific
+    ];
     const preserved: Record<string, string> = {};
     preserveKeys.forEach((key) => {
       const value = localStorage.getItem(key);

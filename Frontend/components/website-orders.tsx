@@ -37,7 +37,16 @@ import {
   Ban,
   Loader,
   RefreshCcw,
+  Building2,
+  MoreVertical,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import { StatCardSkeleton } from "@/components/ui/stat-card-skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -64,6 +73,9 @@ import {
   useWebsiteOrder,
   useWebsiteOrderMutations,
 } from "@/hooks/queries/use-website-orders";
+import { useBranches } from "@/hooks/queries/use-branches";
+import { getSession } from "@/lib/session";
+import { getActiveBranchScope } from "@/lib/branch-scope";
 
 interface OrderItem {
   productId?: string;
@@ -213,6 +225,9 @@ interface WebsiteOrder {
   delivery_city?: string;
   delivery_postal_code?: string;
   order_notes?: string;
+  /** Branch that accepted / is fulfilling this website order. */
+  branch_id?: string | null;
+  branch?: { id: string; name: string; code?: string; address?: string | null } | null;
 }
 
 const ORDER_STATUS_OPTIONS = ["PENDING", "PROCESSING", "COMPLETED", "CANCELLED"] as const;
@@ -231,6 +246,19 @@ const getOrderStatusStyle = (status: string) => {
       return "bg-amber-100 text-amber-800 border-amber-200";
     default:
       return "bg-red-100 text-red-800 border-red-200";
+  }
+};
+
+const getOrderAccent = (status: string) => {
+  switch (status) {
+    case "COMPLETED":
+      return "bg-emerald-500";
+    case "PROCESSING":
+      return "bg-sky-500";
+    case "PENDING":
+      return "bg-amber-500";
+    default:
+      return "bg-rose-400";
   }
 };
 
@@ -376,6 +404,15 @@ function normalizeOrder(raw: any, fallback: WebsiteOrder | null = null): Website
       raw?.delivery_postal_code || raw?.shipping?.postalCode || fallback?.delivery_postal_code || "",
     order_notes: raw?.order_notes || raw?.orderNotes || fallback?.order_notes || "",
     items: normalizedItems.length > 0 ? normalizedItems : fallbackItems,
+    branch_id: raw?.branch_id ?? raw?.branch?.id ?? fallback?.branch_id ?? null,
+    branch: raw?.branch
+      ? {
+          id: raw.branch.id,
+          name: raw.branch.name,
+          code: raw.branch.code,
+          address: raw.branch.address ?? null,
+        }
+      : fallback?.branch ?? null,
   };
 }
 
@@ -398,6 +435,26 @@ const WebsiteOrders: React.FC = () => {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [orderToDelete, setOrderToDelete] = useState<string | null>(null);
+  /** Admin company-wide accept: pick fulfillment branch before PROCESSING. */
+  const [acceptPick, setAcceptPick] = useState<{
+    orderId: string;
+    nextStatus: string;
+  } | null>(null);
+  const [acceptBranchId, setAcceptBranchId] = useState<string>("");
+
+  const session = getSession();
+  const isAdminUser = session.isAdmin;
+  const { branches: allBranches } = useBranches({
+    isActive: true,
+    enabled: isAdminUser,
+  });
+  const fulfillmentBranches = useMemo(
+    () =>
+      allBranches.filter(
+        (b) => (b.branch_type || "BRANCH").toUpperCase() !== "WAREHOUSE",
+      ),
+    [allBranches],
+  );
 
   // Client-side pagination over the already-filtered list. Page resets on
   // any filter / search / sort change so the user always sees page 1 of the
@@ -406,13 +463,16 @@ const WebsiteOrders: React.FC = () => {
   const [pageSize, setPageSize] = useState(10);
   useScrollToTopOnPageChange(currentPage);
 
+  // Always load the full guest-order list. Status tabs filter client-side so
+  // badge counts stay stable when switching tabs (server status=X would make
+  // All/Pending/… all collapse to that one status’s count).
   const {
     orders: rawOrders,
     isFirstLoad,
     isRefreshing,
     refetch,
     error: listError,
-  } = useWebsiteOrders({ status: statusFilter || undefined });
+  } = useWebsiteOrders({});
 
   const { setStatus, reopen, remove } = useWebsiteOrderMutations();
 
@@ -446,10 +506,13 @@ const WebsiteOrders: React.FC = () => {
   const isRowBusy = (id: string) => rowStatusBusyId === id;
 
   const buildReceiptData = (order: WebsiteOrder): ReceiptData => {
+    // Prefer the branch that accepted this website order (saved on the order).
     const branchName =
+      order.branch?.name ||
       (typeof window !== "undefined" && localStorage.getItem("branchName")) ||
       "MANPASAND GENERAL STORE";
     const branchAddress =
+      order.branch?.address ||
       (typeof window !== "undefined" && localStorage.getItem("branchAddress")) ||
       "Karachi, Pakistan";
 
@@ -513,7 +576,9 @@ const WebsiteOrders: React.FC = () => {
       address: branchAddress,
       transactionId: order.order_number,
       timestamp: order.created_at,
-      cashier: "Website Order",
+      cashier: isAdminUser
+        ? `Admin · Website Order`
+        : "Website Order",
       customerType: customerLabel,
       items,
       subtotal: subtotal || orderTotal,
@@ -632,6 +697,34 @@ const WebsiteOrders: React.FC = () => {
     });
   };
 
+  const resolveFulfillmentBranchId = (order: WebsiteOrder): string | null => {
+    if (order.branch_id) return order.branch_id;
+    const scoped = getActiveBranchScope() || session.branchId || null;
+    return scoped;
+  };
+
+  const applyStatusUpdate = (
+    orderId: string,
+    newStatus: string,
+    branchId?: string | null,
+  ) => {
+    setStatus.mutate(
+      { id: orderId, status: newStatus, branchId },
+      {
+        onSuccess: () => {
+          setAcceptPick(null);
+          toast({ title: "Success", description: "Order status updated successfully" });
+        },
+        onError: (err) =>
+          toast({
+            title: "Error",
+            description: extractApiError(err, "Failed to update order status"),
+            variant: "destructive",
+          }),
+      },
+    );
+  };
+
   const handleStatusUpdate = (orderId: string, newStatus: string) => {
     const currentOrder =
       orders.find((order) => order.id === orderId) ||
@@ -650,15 +743,52 @@ const WebsiteOrders: React.FC = () => {
       return;
     }
 
+    const needsBranch =
+      isAdminUser &&
+      (newStatus === "PROCESSING" || newStatus === "COMPLETED") &&
+      !resolveFulfillmentBranchId(currentOrder);
+
+    if (needsBranch) {
+      const preferred =
+        fulfillmentBranches.find((b) => /bahadurabad/i.test(b.name))?.id ||
+        fulfillmentBranches[0]?.id ||
+        "";
+      setAcceptBranchId(preferred);
+      setAcceptPick({ orderId, nextStatus: newStatus });
+      return;
+    }
+
+    applyStatusUpdate(orderId, newStatus, resolveFulfillmentBranchId(currentOrder));
+  };
+
+  /** Admin: change fulfillment branch from the Branch column (list + receipt). */
+  const handleBranchAssign = (orderId: string, branchId: string) => {
+    const currentOrder =
+      orders.find((order) => order.id === orderId) ||
+      (selectedOrder?.id === orderId ? selectedOrder : null);
+    if (!currentOrder || !branchId || currentOrder.branch_id === branchId) return;
+    if (currentOrder.status === "CANCELLED") {
+      toast({
+        title: "Re-open required",
+        description: "Re-open the order before assigning a branch.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const branchName =
+      fulfillmentBranches.find((b) => b.id === branchId)?.name || "branch";
     setStatus.mutate(
-      { id: orderId, status: newStatus },
+      { id: orderId, status: currentOrder.status, branchId },
       {
         onSuccess: () =>
-          toast({ title: "Success", description: "Order status updated successfully" }),
+          toast({
+            title: "Branch updated",
+            description: `Fulfillment set to ${branchName}. Receipt will use this branch.`,
+          }),
         onError: (err) =>
           toast({
             title: "Error",
-            description: extractApiError(err, "Failed to update order status"),
+            description: extractApiError(err, "Failed to assign branch"),
             variant: "destructive",
           }),
       },
@@ -715,6 +845,7 @@ const WebsiteOrders: React.FC = () => {
     const rangeStart = getRangeStart();
 
     const list = orders.filter((o) => {
+      const matchesStatus = !statusFilter || o.status === statusFilter;
       const q = debouncedSearch.trim().toLowerCase();
       const matchesSearch =
         !q ||
@@ -727,7 +858,7 @@ const WebsiteOrders: React.FC = () => {
       const matchesPayment =
         paymentFilter === "ALL" ? true : (o.payment_method || "CASH").toUpperCase() === paymentFilter;
       const matchesDate = rangeStart ? new Date(o.created_at) >= rangeStart : true;
-      return matchesSearch && matchesPayment && matchesDate;
+      return matchesStatus && matchesSearch && matchesPayment && matchesDate;
     });
 
     list.sort((a, b) => {
@@ -738,7 +869,7 @@ const WebsiteOrders: React.FC = () => {
     });
 
     return list;
-  }, [orders, debouncedSearch, paymentFilter, dateRangeFilter, sortBy]);
+  }, [orders, statusFilter, debouncedSearch, paymentFilter, dateRangeFilter, sortBy]);
 
   // Reset to page 1 whenever the filtered view changes — otherwise the user
   // can end up "stuck" on an empty page 5 after narrowing the results.
@@ -1001,163 +1132,8 @@ const WebsiteOrders: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* Desktop table */}
-                <div className="hidden lg:block overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead className="text-xs uppercase tracking-wide">Order</TableHead>
-                        <TableHead className="text-xs uppercase tracking-wide">Customer</TableHead>
-                        <TableHead className="text-xs uppercase tracking-wide">Delivery</TableHead>
-                        <TableHead className="text-xs uppercase tracking-wide">Payment</TableHead>
-                        <TableHead className="text-xs uppercase tracking-wide text-right">Amount</TableHead>
-                        <TableHead className="text-xs uppercase tracking-wide">Status</TableHead>
-                        <TableHead className="text-xs uppercase tracking-wide text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {paged.map((o) => {
-                        const allowedStatusOptions = getAllowedStatusOptions(
-                          o.status,
-                          o.payment_method,
-                          o.payment_status,
-                        );
-                        const isTerminal = isTerminalOrderStatus(o.status);
-                        const statusStyle = getOrderStatusStyle(o.status);
-                        const ts = new Date(o.created_at);
-                        const itemCount = o.items?.length || 0;
-
-                        return (
-                          <TableRow key={o.id} className="align-top hover:bg-muted/50">
-                            <TableCell className="py-3">
-                              <p className="font-mono text-sm font-semibold text-foreground">
-                                {o.order_number}
-                              </p>
-                              <p className="text-xs text-muted-foreground mt-0.5 nums">
-                                {ts.toLocaleDateString()} ·{" "}
-                                {ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                              </p>
-                              <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
-                                <Package className="h-3 w-3" />
-                                {itemCount} item{itemCount === 1 ? "" : "s"}
-                              </p>
-                            </TableCell>
-                            <TableCell className="py-3 max-w-[200px]">
-                              <p className="text-sm font-medium text-foreground truncate flex items-center gap-1.5">
-                                <User className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                                {o.customer_name?.trim() || "Guest"}
-                              </p>
-                              {o.customer_phone ? (
-                                <p className="text-xs text-muted-foreground mt-1 truncate flex items-center gap-1">
-                                  <Phone className="h-3 w-3 shrink-0" />
-                                  {o.customer_phone}
-                                </p>
-                              ) : null}
-                              {o.customer_email ? (
-                                <p className="text-xs text-muted-foreground mt-0.5 truncate flex items-center gap-1">
-                                  <Mail className="h-3 w-3 shrink-0" />
-                                  {o.customer_email}
-                                </p>
-                              ) : null}
-                            </TableCell>
-                            <TableCell className="py-3 max-w-[180px]">
-                              {o.delivery_city || o.delivery_address ? (
-                                <div className="text-xs text-muted-foreground">
-                                  <p className="font-medium text-foreground flex items-center gap-1">
-                                    <MapPin className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                    {o.delivery_city || "Address"}
-                                  </p>
-                                  {o.delivery_address ? (
-                                    <p className="mt-0.5 line-clamp-2 pl-4">
-                                      {o.delivery_address}
-                                    </p>
-                                  ) : null}
-                                </div>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">—</span>
-                              )}
-                            </TableCell>
-                            <TableCell className="py-3">
-                              <div className="flex flex-col items-start">
-                                <span className="text-xs font-medium text-foreground">
-                                  {formatPaymentMethod(o.payment_method)}
-                                </span>
-                                <PaymentHoldBadge order={o} />
-                              </div>
-                            </TableCell>
-                            <TableCell className="py-3 text-right">
-                              <span className="text-sm font-semibold nums text-foreground">
-                                {formatRs(o.total_amount)}
-                              </span>
-                            </TableCell>
-                            <TableCell className="py-3 min-w-[140px]">
-                              {isTerminal ? (
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center rounded-md border px-2 py-1 text-xs font-semibold",
-                                    statusStyle,
-                                  )}
-                                >
-                                  {formatStatusLabel(o.status)}
-                                </span>
-                              ) : (
-                                <Select
-                                  value={o.status}
-                                  onValueChange={(value) => handleStatusUpdate(o.id, value)}
-                                  disabled={isRowBusy(o.id)}
-                                >
-                                  <SelectTrigger
-                                    className={cn("h-8 w-full text-xs font-semibold", statusStyle)}
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {allowedStatusOptions.map((status) => (
-                                      <SelectItem key={status} value={status}>
-                                        {formatStatusLabel(status)}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              )}
-                              {isRowBusy(o.id) ? (
-                                <span className="mt-1 inline-flex items-center text-xs text-primary">
-                                  <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                                  Updating
-                                </span>
-                              ) : null}
-                            </TableCell>
-                            <TableCell className="py-3 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 text-xs"
-                                  onClick={() => viewOrderDetail(o.id)}
-                                >
-                                  <Eye className="h-3.5 w-3.5 mr-1" />
-                                  View
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 w-8 p-0 text-destructive hover:text-destructive"
-                                  onClick={() => confirmDelete(o.id)}
-                                  disabled={isRowBusy(o.id)}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-
-                {/* Mobile / tablet cards */}
-                <div className="lg:hidden divide-y divide-border">
+                {/* Order cards — full text, actions in ⋮ menu */}
+                <div className="p-3 sm:p-4 space-y-3">
                   {paged.map((o) => {
                     const allowedStatusOptions = getAllowedStatusOptions(
                       o.status,
@@ -1166,103 +1142,221 @@ const WebsiteOrders: React.FC = () => {
                     );
                     const isTerminal = isTerminalOrderStatus(o.status);
                     const statusStyle = getOrderStatusStyle(o.status);
+                    const accent = getOrderAccent(o.status);
                     const ts = new Date(o.created_at);
                     const itemCount = o.items?.length || 0;
+                    const deliveryLine = [o.delivery_address, o.delivery_city]
+                      .filter(Boolean)
+                      .join(", ");
 
                     return (
-                      <div key={o.id} className="p-4 space-y-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="font-mono text-sm font-semibold text-foreground truncate">
-                              {o.order_number}
-                            </p>
-                            <p className="text-xs text-muted-foreground mt-0.5 nums">
-                              {ts.toLocaleDateString()} ·{" "}
-                              {ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                            </p>
-                          </div>
-                          <p className="text-base font-bold text-emerald-700 nums shrink-0">
-                            {formatRs(o.total_amount)}
-                          </p>
-                        </div>
+                      <article
+                        key={o.id}
+                        className={cn(
+                          "relative overflow-hidden rounded-2xl border border-border/80 bg-background",
+                          "shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-shadow duration-200",
+                          "hover:shadow-[0_8px_24px_rgba(15,23,42,0.06)]",
+                        )}
+                      >
+                        <div className={cn("absolute inset-y-0 left-0 w-1", accent)} />
 
-                        <div className="rounded-lg bg-muted/50 border border-border p-2.5 space-y-1.5">
-                          <p className="text-sm font-medium text-foreground flex items-center gap-1.5">
-                            <User className="h-3.5 w-3.5 text-muted-foreground" />
-                            {o.customer_name?.trim() || "Guest"}
-                          </p>
-                          {o.customer_phone ? (
-                            <p className="text-xs text-muted-foreground flex items-center gap-1.5 pl-5">
-                              <Phone className="h-3 w-3 text-muted-foreground" />
-                              {o.customer_phone}
+                        <div className="pl-4 pr-3 sm:pl-5 sm:pr-4 py-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => viewOrderDetail(o.id)}
+                                  className="font-mono text-sm sm:text-[15px] font-semibold text-foreground hover:text-primary transition-colors break-all text-left"
+                                >
+                                  {o.order_number}
+                                </button>
+                                <span className="inline-flex items-center gap-1 rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0">
+                                  <Package className="h-3 w-3" />
+                                  {itemCount} item{itemCount === 1 ? "" : "s"}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground nums">
+                                {ts.toLocaleDateString(undefined, {
+                                  day: "numeric",
+                                  month: "short",
+                                  year: "numeric",
+                                })}
+                                {" · "}
+                                {ts.toLocaleTimeString([], {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </p>
+                            </div>
+
+                            <div className="flex items-start gap-2 shrink-0">
+                              <div className="text-right">
+                                <p className="text-lg sm:text-xl font-bold text-emerald-700 nums tracking-tight">
+                                  {formatRs(o.total_amount)}
+                                </p>
+                                <div className="mt-1.5 flex justify-end">
+                                  {isTerminal ? (
+                                    <span
+                                      className={cn(
+                                        "inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold",
+                                        statusStyle,
+                                      )}
+                                    >
+                                      {formatStatusLabel(o.status)}
+                                    </span>
+                                  ) : (
+                                    <Select
+                                      value={o.status}
+                                      onValueChange={(value) => handleStatusUpdate(o.id, value)}
+                                      disabled={isRowBusy(o.id)}
+                                    >
+                                      <SelectTrigger
+                                        className={cn(
+                                          "h-8 w-[130px] rounded-full text-xs font-semibold border",
+                                          statusStyle,
+                                        )}
+                                      >
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {allowedStatusOptions.map((status) => (
+                                          <SelectItem key={status} value={status}>
+                                            {formatStatusLabel(status)}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  )}
+                                </div>
+                              </div>
+
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 w-8 p-0 text-muted-foreground"
+                                    aria-label="Order actions"
+                                  >
+                                    <MoreVertical className="h-4 w-4" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-44">
+                                  <DropdownMenuItem onClick={() => viewOrderDetail(o.id)}>
+                                    <Eye className="h-4 w-4 mr-2" />
+                                    View details
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    className="text-destructive focus:text-destructive"
+                                    disabled={isRowBusy(o.id)}
+                                    onClick={() => confirmDelete(o.id)}
+                                  >
+                                    <Trash2 className="h-4 w-4 mr-2" />
+                                    Delete order
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          </div>
+
+                          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="rounded-xl bg-muted/40 px-3.5 py-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                                Customer
+                              </p>
+                              <p className="text-sm font-medium text-foreground break-words flex items-start gap-1.5">
+                                <User className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
+                                <span>{o.customer_name?.trim() || "Guest"}</span>
+                              </p>
+                              {o.customer_phone ? (
+                                <p className="mt-1.5 text-xs text-muted-foreground break-all flex items-start gap-1.5 pl-5">
+                                  <Phone className="h-3 w-3 shrink-0 mt-0.5" />
+                                  <span>{o.customer_phone}</span>
+                                </p>
+                              ) : null}
+                              {o.customer_email ? (
+                                <p className="mt-1 text-xs text-muted-foreground break-all flex items-start gap-1.5 pl-5">
+                                  <Mail className="h-3 w-3 shrink-0 mt-0.5" />
+                                  <span>{o.customer_email}</span>
+                                </p>
+                              ) : null}
+                            </div>
+
+                            <div className="rounded-xl bg-muted/40 px-3.5 py-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                                Delivery
+                              </p>
+                              {deliveryLine ? (
+                                <p className="text-sm text-foreground break-words flex items-start gap-1.5">
+                                  <MapPin className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
+                                  <span>
+                                    {o.delivery_address
+                                      ? `${o.delivery_address}${o.delivery_city ? `, ${o.delivery_city}` : ""}`
+                                      : o.delivery_city}
+                                  </span>
+                                </p>
+                              ) : (
+                                <p className="text-sm text-muted-foreground">—</p>
+                              )}
+                            </div>
+
+                            <div className="rounded-xl bg-muted/40 px-3.5 py-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                                Branch
+                              </p>
+                              {isAdminUser && o.status !== "CANCELLED" ? (
+                                <Select
+                                  value={o.branch_id || undefined}
+                                  onValueChange={(value) => handleBranchAssign(o.id, value)}
+                                  disabled={isRowBusy(o.id)}
+                                >
+                                  <SelectTrigger className="h-9 text-sm bg-background">
+                                    <SelectValue placeholder="Select branch…" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {fulfillmentBranches.map((b) => (
+                                      <SelectItem key={b.id} value={b.id}>
+                                        {b.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              ) : o.branch?.name ? (
+                                <p className="text-sm font-medium text-foreground break-words flex items-start gap-1.5">
+                                  <Building2 className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
+                                  <span>{o.branch.name}</span>
+                                </p>
+                              ) : (
+                                <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                                  Unassigned
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="rounded-xl bg-muted/40 px-3.5 py-3">
+                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                                Payment
+                              </p>
+                              <p className="text-sm font-medium text-foreground break-words flex items-start gap-1.5">
+                                <Wallet className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
+                                <span>{formatPaymentMethod(o.payment_method)}</span>
+                              </p>
+                              <div className="mt-1.5 pl-5">
+                                <PaymentHoldBadge order={o} />
+                              </div>
+                            </div>
+                          </div>
+
+                          {isRowBusy(o.id) ? (
+                            <p className="mt-2 inline-flex items-center text-xs text-primary">
+                              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                              Updating…
                             </p>
                           ) : null}
-                          {(o.delivery_city || o.delivery_address) && (
-                            <p className="text-xs text-muted-foreground flex items-start gap-1.5 pl-5">
-                              <MapPin className="h-3 w-3 text-muted-foreground mt-0.5 shrink-0" />
-                              <span className="line-clamp-2">
-                                {[o.delivery_address, o.delivery_city].filter(Boolean).join(", ")}
-                              </span>
-                            </p>
-                          )}
-                          <div className="flex flex-col items-start gap-1 pl-5 text-xs text-muted-foreground pt-0.5">
-                            <span className="flex items-center gap-1">
-                              <Wallet className="h-3 w-3" />
-                              {formatPaymentMethod(o.payment_method)}
-                            </span>
-                            <PaymentHoldBadge order={o} />
-                            <span className="flex items-center gap-1">
-                              <Package className="h-3 w-3" />
-                              {itemCount} items
-                            </span>
-                          </div>
                         </div>
-
-                        <div className="flex items-center gap-2">
-                          {isTerminal ? (
-                            <span
-                              className={cn(
-                                "inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium",
-                                statusStyle,
-                              )}
-                            >
-                              {formatStatusLabel(o.status)}
-                            </span>
-                          ) : (
-                            <Select
-                              value={o.status}
-                              onValueChange={(value) => handleStatusUpdate(o.id, value)}
-                              disabled={isRowBusy(o.id)}
-                            >
-                              <SelectTrigger className={cn("h-9 flex-1 text-xs font-medium", statusStyle)}>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {allowedStatusOptions.map((status) => (
-                                  <SelectItem key={status} value={status}>
-                                    {formatStatusLabel(status)}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          )}
-                          <Button
-                            variant="outline"
-                            className="h-9"
-                            onClick={() => viewOrderDetail(o.id)}
-                          >
-                            <Eye className="h-4 w-4 mr-1.5" />
-                            View
-                          </Button>
-                          <Button
-                            variant="outline"
-                            className="h-9 w-9 p-0 text-destructive hover:text-destructive"
-                            onClick={() => confirmDelete(o.id)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      </div>
+                      </article>
                     );
                   })}
                 </div>
@@ -1379,6 +1473,34 @@ const WebsiteOrders: React.FC = () => {
                     {formatPaymentMethod(selectedOrder.payment_method)}
                   </span>
                   <PaymentHoldBadge order={selectedOrder} />
+                  {isAdminUser && selectedOrder.status !== "CANCELLED" ? (
+                    <div className="inline-flex items-center gap-1 min-w-[180px]">
+                      <Building2 className="h-3 w-3 text-muted-foreground shrink-0" />
+                      <Select
+                        value={selectedOrder.branch_id || undefined}
+                        onValueChange={(value) =>
+                          handleBranchAssign(selectedOrder.id, value)
+                        }
+                        disabled={isRowBusy(selectedOrder.id)}
+                      >
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Select branch…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {fulfillmentBranches.map((b) => (
+                            <SelectItem key={b.id} value={b.id}>
+                              {b.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground">
+                      <Building2 className="h-3 w-3" />
+                      {selectedOrder.branch?.name || "Unassigned"}
+                    </span>
+                  )}
                   <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground">
                     <Package className="h-3 w-3" />
                     {selectedOrder.items.length} items
@@ -1400,6 +1522,19 @@ const WebsiteOrders: React.FC = () => {
                   const isTerminal = isTerminalOrderStatus(selectedOrder.status);
                   return (
                     <div className="mt-2 space-y-2">
+                      {selectedOrder.status === "PENDING" ? (
+                        <Button
+                          type="button"
+                          className="w-full sm:w-auto"
+                          disabled={isRowBusy(selectedOrder.id)}
+                          onClick={() => handleStatusUpdate(selectedOrder.id, "PROCESSING")}
+                        >
+                          <CheckCircle2 className="h-4 w-4 mr-1.5" />
+                          {isAdminUser
+                            ? "Accept & assign branch"
+                            : "Accept order for my branch"}
+                        </Button>
+                      ) : null}
                       <Select
                         value={selectedOrder.status}
                         onValueChange={(value) => handleStatusUpdate(selectedOrder.id, value)}
@@ -1633,6 +1768,62 @@ const WebsiteOrders: React.FC = () => {
           </Button>
         </DetailSheetFooter>
       </DetailSheet>
+
+      {/* Admin: pick fulfillment branch before accept (company-wide view) */}
+      <AlertDialog
+        open={!!acceptPick}
+        onOpenChange={(open) => {
+          if (!open && !setStatus.isPending) setAcceptPick(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-1.5rem)] sm:max-w-md rounded-xl p-4 sm:p-6">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Select fulfillment branch</AlertDialogTitle>
+            <AlertDialogDescription>
+              You are viewing company-wide. Choose which branch accepts this order —
+              that name appears in the list and on the receipt.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="py-2">
+            <Label className="text-xs text-muted-foreground mb-1.5 block">Branch</Label>
+            <Select value={acceptBranchId} onValueChange={setAcceptBranchId}>
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder="Select branch…" />
+              </SelectTrigger>
+              <SelectContent>
+                {fulfillmentBranches.map((b) => (
+                  <SelectItem key={b.id} value={b.id}>
+                    {b.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <AlertDialogFooter className="flex-col-reverse sm:flex-row gap-2 sm:gap-0">
+            <AlertDialogCancel disabled={setStatus.isPending} className="w-full sm:w-auto mt-0">
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                if (!acceptPick || !acceptBranchId) return;
+                applyStatusUpdate(acceptPick.orderId, acceptPick.nextStatus, acceptBranchId);
+              }}
+              disabled={setStatus.isPending || !acceptBranchId}
+              className="w-full sm:w-auto"
+            >
+              {setStatus.isPending ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Accepting…
+                </>
+              ) : (
+                "Accept order"
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete Confirmation */}
       <AlertDialog

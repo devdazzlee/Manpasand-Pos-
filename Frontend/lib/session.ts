@@ -7,6 +7,7 @@
  * import from here instead so the parsing rules live in one place.
  */
 
+import { getActiveBranchScope } from "./branch-scope";
 import { isAdminRole, normalizeBranchId } from "./branch-utils";
 import { normalizeUserRole, type UserRole } from "./role-utils";
 
@@ -46,9 +47,14 @@ export function getSession(): Session {
 
 /**
  * The `branch_id` query param a list request should carry.
- * Admins see every branch, so they send nothing; everyone else is scoped.
+ * - Branch accounts: always their JWT branch.
+ * - Admins: the header branch switcher when set; omit only for explicit
+ *   "All branches" views (company totals).
  */
-export function getBranchScopeParam(): { branch_id?: string } {
+export function getBranchScopeParam(): { branch_id?: string; branchId?: string } {
+  const scoped = typeof window !== "undefined" ? getActiveBranchScope() : null;
+  if (scoped) return { branch_id: scoped, branchId: scoped };
   const { isAdmin, branchId } = getSession();
-  return !isAdmin && branchId ? { branch_id: branchId } : {};
+  if (!isAdmin && branchId) return { branch_id: branchId, branchId };
+  return {};
 }

@@ -50,7 +50,11 @@ function screenRequests(): PrefetchRequest[] {
   const admin = isAdmin(role)
   const branchId = normalizeBranchId(localStorage.getItem("branch"))
   const branch = branchId ? { branchId } : {}
-  const catalogParams = { ...getBranchScopeParam() }
+  // Prefetch catalog stock for THIS user's branch only (never company totals).
+  const catalogParams = {
+    ...getBranchScopeParam(),
+    ...(branchId ? { branch_id: branchId, branchId } : {}),
+  }
   const start = startOfDay(new Date())
   const end = endOfDay(new Date())
   const today = { startDate: start.toISOString(), endDate: end.toISOString() }

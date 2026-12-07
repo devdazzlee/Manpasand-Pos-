@@ -142,6 +142,7 @@ export const listProductsSchema = z.object({
         is_featured: z.string().optional(),
         stock_status: z.enum(['out', 'low']).optional(),
         branch_id: z.string().optional(),
+        branchId: z.string().optional(),
         fetch_all: z.string().optional(),
     }),
 });
