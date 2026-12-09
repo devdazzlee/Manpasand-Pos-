@@ -441,16 +441,17 @@ export function Transfers() {
     }
   };
 
+  // Receive only at the destination (session branch or header scope).
   const canReceiveTransfer = (t: TransferRow) => {
     if (t.status !== "DISPATCHED") return false;
-    if (!readOnly) return true;
     return Boolean(myBranchId && transferToBranchId(t) === myBranchId);
   };
 
+  // Cancel only at the source; admins with no branch selected may still cancel.
   const canCancelTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
-    if (!readOnly) return true;
-    return Boolean(myBranchId && transferFromBranchId(t) === myBranchId);
+    if (myBranchId) return transferFromBranchId(t) === myBranchId;
+    return !readOnly;
   };
 
   const showIncomingToReceive = useCallback(() => {
@@ -487,7 +488,10 @@ export function Transfers() {
     }
     setStatusBusyId(id);
     try {
-      await apiClient.patch(`${API_BASE}/transfers/${id}/status`, { status });
+      await apiClient.patch(`${API_BASE}/transfers/${id}/status`, {
+        status,
+        ...(myBranchId ? { branchId: myBranchId } : {}),
+      });
       void refreshIncomingTransfers({ silent: true });
       toast.success(
         status === "RECEIVED"

@@ -21,6 +21,8 @@ export const updateTransferStatusSchema = z.object({
   }),
   body: z.object({
     status: z.enum(['PENDING', 'DISPATCHED', 'RECEIVED', 'CANCELLED']),
+    /** Admin header-scope branch — required for Receive when JWT has no branch. */
+    branchId: z.string().optional(),
   }),
 });
 

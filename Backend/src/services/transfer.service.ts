@@ -201,17 +201,23 @@ export class TransferService {
         );
       }
 
-      // Destination branch may only Receive; source (or admin) may Cancel.
-      if (opts?.actorBranchId && !opts.isAdmin) {
-        if (status === 'RECEIVED' && transfer.to_branch_id !== opts.actorBranchId) {
-          throw new AppError(403, 'Only the destination branch can mark this transfer as received');
+      // Receive is always destination-only (including admins — switch to that branch first).
+      if (status === 'RECEIVED') {
+        if (!opts?.actorBranchId || transfer.to_branch_id !== opts.actorBranchId) {
+          throw new AppError(
+            403,
+            'Only the destination branch can mark this transfer as received',
+          );
         }
-        if (status === 'CANCELLED' && transfer.from_branch_id !== opts.actorBranchId) {
+      }
+      // Cancel: source branch, or company-wide admin (isAdmin) may cancel from any view.
+      if (status === 'CANCELLED' && !opts?.isAdmin) {
+        if (!opts?.actorBranchId || transfer.from_branch_id !== opts.actorBranchId) {
           throw new AppError(403, 'Only the sending branch (or admin) can cancel this transfer');
         }
-        if (status === 'DISPATCHED') {
-          throw new AppError(403, 'Transfers are dispatched automatically when created');
-        }
+      }
+      if (status === 'DISPATCHED' && opts?.actorBranchId && !opts.isAdmin) {
+        throw new AppError(403, 'Transfers are dispatched automatically when created');
       }
 
       const qty = asNumber(transfer.quantity);
