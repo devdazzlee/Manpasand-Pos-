@@ -221,6 +221,8 @@ export function Transfers() {
     incomingToReceive: 0,
   });
   const [cancelTarget, setCancelTarget] = useState<TransferRow | null>(null);
+  /** Sender cancel vs destination "Not received" — same CANCELLED status, different copy. */
+  const [cancelMode, setCancelMode] = useState<"cancel" | "reject">("cancel");
   const [editTarget, setEditTarget] = useState<TransferRow | null>(null);
   const [editQty, setEditQty] = useState("");
   const [editNotes, setEditNotes] = useState("");
@@ -468,13 +470,15 @@ export function Transfers() {
     }
   };
 
-  // Receive only at the destination (session branch or header scope).
+  // Receive / Not received — destination only (session branch or header scope).
   const canReceiveTransfer = (t: TransferRow) => {
-    if (t.status !== "DISPATCHED") return false;
+    if (t.status !== "DISPATCHED" && t.status !== "PENDING") return false;
     return Boolean(myBranchId && transferToBranchId(t) === myBranchId);
   };
 
-  // Cancel / Dispatch only at the source. Unrelated branches see neither.
+  const canRejectTransfer = (t: TransferRow) => canReceiveTransfer(t);
+
+  // Cancel only at the source. Unrelated branches see neither.
   // Company-wide admin (no branch selected) may still cancel.
   const canCancelTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
@@ -579,7 +583,9 @@ export function Transfers() {
         status === "RECEIVED"
           ? "Received — stock added to the destination branch"
           : status === "CANCELLED"
-            ? "Cancelled — stock returned to the source branch"
+            ? cancelMode === "reject"
+              ? "Marked not received — stock returned to the source branch"
+              : "Cancelled — stock returned to the source branch"
             : `Marked as ${(STATUS_LABEL[status] || status).toLowerCase()}`,
       );
       fetchTransfers();
@@ -827,6 +833,26 @@ export function Transfers() {
           )}
         </Button>
       ) : null}
+      {canRejectTransfer(t) ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className={cn(
+            "h-8 border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-800",
+            compact ? "px-2 text-[11px]" : "text-xs",
+          )}
+          title="Not received — return stock to sender"
+          disabled={statusBusyId === t.id}
+          onClick={(e) => {
+            e.stopPropagation();
+            setCancelMode("reject");
+            setCancelTarget(t);
+          }}
+        >
+          <X className={cn("h-3.5 w-3.5", !compact && "mr-1")} />
+          {!compact ? "Not received" : "No"}
+        </Button>
+      ) : null}
       {canCancelTransfer(t) ? (
         <Button
           size="sm"
@@ -836,6 +862,7 @@ export function Transfers() {
           disabled={statusBusyId === t.id}
           onClick={(e) => {
             e.stopPropagation();
+            setCancelMode("cancel");
             setCancelTarget(t);
           }}
         >
@@ -1858,7 +1885,7 @@ export function Transfers() {
         </div>
       ) : null}
 
-      {/* Cancel confirmation */}
+      {/* Cancel / Not received confirmation */}
       {cancelTarget ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
@@ -1867,16 +1894,36 @@ export function Transfers() {
                 <X className="h-5 w-5" />
               </span>
               <div className="min-w-0">
-                <h3 className="text-base font-semibold text-slate-900">Cancel this transfer?</h3>
+                <h3 className="text-base font-semibold text-slate-900">
+                  {cancelMode === "reject" ? "Mark as not received?" : "Cancel this transfer?"}
+                </h3>
                 <p className="mt-1 text-sm text-slate-600">
-                  <span className="font-medium text-slate-900">{formatQty(Number(cancelTarget.quantity) || 0)}</span> ×{" "}
-                  {cancelTarget.product?.name || "product"} will be returned to{" "}
-                  <span className="font-medium text-slate-900">{cancelTarget.from_branch?.name || "the source branch"}</span>. This can&apos;t be undone.
+                  {cancelMode === "reject" ? (
+                    <>
+                      You did not get this stock.{" "}
+                      <span className="font-medium text-slate-900">{formatQty(Number(cancelTarget.quantity) || 0)}</span> ×{" "}
+                      {cancelTarget.product?.name || "product"} will go back to{" "}
+                      <span className="font-medium text-slate-900">{cancelTarget.from_branch?.name || "the source branch"}</span>.
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-medium text-slate-900">{formatQty(Number(cancelTarget.quantity) || 0)}</span> ×{" "}
+                      {cancelTarget.product?.name || "product"} will be returned to{" "}
+                      <span className="font-medium text-slate-900">{cancelTarget.from_branch?.name || "the source branch"}</span>. This can&apos;t be undone.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setCancelTarget(null)} disabled={statusBusyId === cancelTarget.id}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setCancelTarget(null);
+                  setCancelMode("cancel");
+                }}
+                disabled={statusBusyId === cancelTarget.id}
+              >
                 Keep transfer
               </Button>
               <Button
@@ -1886,10 +1933,11 @@ export function Transfers() {
                   const target = cancelTarget;
                   await updateStatus(target.id, "CANCELLED");
                   setCancelTarget(null);
+                  setCancelMode("cancel");
                 }}
               >
                 {statusBusyId === cancelTarget.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Cancel transfer
+                {cancelMode === "reject" ? "Not received" : "Cancel transfer"}
               </Button>
             </div>
           </div>
