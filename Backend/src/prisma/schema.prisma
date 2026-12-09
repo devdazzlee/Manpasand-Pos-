@@ -45,8 +45,24 @@ model User {
   stock_imports     StockImportBatch[] @relation("StockImportCreator")
   stock_import_reversals StockImportBatch[] @relation("StockImportReverser")
   employee          Employee?
+  push_subscriptions PushSubscription[]
 
   @@index([email])
+}
+
+/// Browser / PWA Web Push endpoints (Chrome, Edge, Android, installed iOS PWA).
+model PushSubscription {
+  id         String   @id @default(uuid())
+  user_id    String
+  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  endpoint   String   @unique
+  p256dh     String
+  auth       String
+  user_agent String?
+  created_at DateTime @default(now())
+  updated_at DateTime @default(now()) @updatedAt
+
+  @@index([user_id])
 }
 
 model Session {

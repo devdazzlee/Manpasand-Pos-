@@ -28,6 +28,7 @@ if (!disablePwa) {
     disable: false,
     register: true,
     skipWaiting: true,
+    customWorkerDir: 'worker',
     buildExcludes: [/middleware-manifest\.json$/],
     publicExcludes: ['!robots.txt', '!sitemap.xml'],
     runtimeCaching: [

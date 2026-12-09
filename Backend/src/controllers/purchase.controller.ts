@@ -3,6 +3,7 @@ import { resolveBranchId } from '../utils/resolveBranchId';
 import asyncHandler from '../middleware/asyncHandler';
 import { ApiResponse } from '../utils/apiResponse';
 import { PurchaseService } from '../services/purchase.service';
+import { pushService } from '../services/push.service';
 
 const purchaseService = new PurchaseService();
 
@@ -16,6 +17,21 @@ export const createPurchase = asyncHandler(async (req: Request, res: Response) =
     purchaseDate,
     createdBy: req.user!.id,
   });
+  const branchId = purchase.warehouse_branch_id || body.warehouseBranchId;
+  const qty = Number(purchase.quantity) || 0;
+  const name = purchase.product?.name || 'Product';
+  void pushService.notifyInventory({
+    branchIds: branchId ? [branchId] : undefined,
+    includeAdmins: true,
+    excludeUserId: req.user?.id,
+    payload: {
+      title: 'Stock in recorded',
+      body: `${qty} × ${name} added to inventory`,
+      url: '/?tab=purchases',
+      tag: `stock-in-${purchase.id}`,
+      type: 'stock-in',
+    },
+  });
   new ApiResponse(purchase, 'Purchase logged successfully', 201).send(res);
 });
 
@@ -28,6 +44,20 @@ export const createBulkPurchase = asyncHandler(async (req: Request, res: Respons
     purchaseDate,
     expiryDate,
     createdBy: req.user!.id,
+  });
+  const branchId = body.warehouseBranchId as string | undefined;
+  const lines = Number(result?.count) || (Array.isArray(body.items) ? body.items.length : 0);
+  void pushService.notifyInventory({
+    branchIds: branchId ? [branchId] : undefined,
+    includeAdmins: true,
+    excludeUserId: req.user?.id,
+    payload: {
+      title: 'Stock in recorded',
+      body: lines > 0 ? `Supplier bill with ${lines} line${lines === 1 ? '' : 's'} saved` : 'New stock in saved',
+      url: '/?tab=purchases',
+      tag: `stock-in-bulk-${Date.now()}`,
+      type: 'stock-in',
+    },
   });
   new ApiResponse(result, 'Supplier bill saved successfully', 201).send(res);
 });

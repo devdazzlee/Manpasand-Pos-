@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import asyncHandler from '../middleware/asyncHandler';
 import { ApiResponse } from '../utils/apiResponse';
 import { TransferService } from '../services/transfer.service';
+import { pushService } from '../services/push.service';
 
 const transferService = new TransferService();
 
@@ -9,6 +10,22 @@ export const createTransfer = asyncHandler(async (req: Request, res: Response) =
   const transfer = await transferService.createTransfer({
     ...req.body,
     createdBy: req.user!.id,
+  });
+  const qty = Number(transfer.quantity) || 0;
+  const productName = transfer.product?.name || 'Product';
+  const fromName = transfer.from_branch?.name || 'Source';
+  const toName = transfer.to_branch?.name || 'Destination';
+  void pushService.notifyInventory({
+    branchIds: [transfer.to_branch_id],
+    includeAdmins: true,
+    excludeUserId: req.user?.id,
+    payload: {
+      title: 'Stock transfer incoming',
+      body: `${qty} × ${productName} · ${fromName} → ${toName}`,
+      url: '/?tab=transfers',
+      tag: `transfer-${transfer.id}`,
+      type: 'transfer',
+    },
   });
   new ApiResponse(transfer, 'Transfer created successfully', 201).send(res);
 });

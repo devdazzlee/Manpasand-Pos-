@@ -21,6 +21,10 @@ import {
   stopIncomingTransferPoll,
 } from "@/lib/incoming-transfers";
 import { useIncomingTransferCount } from "@/hooks/use-incoming-transfers";
+import {
+  ensurePushSubscription,
+  showLocalInventoryNotification,
+} from "@/lib/push-notifications";
 
 import { CustomerHub } from "@/components/customer-hub/customer-hub";
 import { Reports } from "@/components/reports";
@@ -185,12 +189,19 @@ export function Dashboard({ onLogout }: DashboardProps) {
       }
     };
 
+    void ensurePushSubscription();
+
     startIncomingTransferPoll();
     setIncomingTransferIncreaseHandler((next, delta) => {
       const label =
         delta === 1
           ? "1 new stock transfer is waiting for you"
           : `${delta} new stock transfers are waiting for you`;
+      showLocalInventoryNotification(
+        "Stock arriving",
+        `${label} · ${next} total to receive`,
+        "/?tab=transfers",
+      );
       toast.message("Stock arriving", {
         id: "incoming-transfers",
         description: `${label} · ${next} total to receive`,
