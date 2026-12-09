@@ -116,6 +116,13 @@ const BRANCH_READONLY_INVENTORY_PREFIXES = [
 const isBranchInventoryWrite = (req: Request) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return false;
   const path = apiPath(req);
+  // Destination branches must be able to Receive (and senders Cancel) transfers.
+  if (
+    req.method === 'PATCH' &&
+    /^\/transfers\/[^/]+\/status$/.test(path)
+  ) {
+    return false;
+  }
   return BRANCH_READONLY_INVENTORY_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));
 };
 

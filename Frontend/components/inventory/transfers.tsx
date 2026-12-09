@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { getInventoryReadOnly } from "@/lib/role-utils";
+import { getSession } from "@/lib/session";
+import { useBranchScope } from "@/lib/branch-scope";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,6 +47,8 @@ import {
   Package,
   RefreshCw,
   ArrowRightLeft,
+  Inbox,
+  Bell,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -112,10 +116,20 @@ interface TransferRow {
   vehicle_no?: string | null;
   estimated_arrival?: string | null;
   notes?: string | null;
+  from_branch_id?: string | null;
+  to_branch_id?: string | null;
   product?: { id: string; name: string; sku?: string | null } | null;
   from_branch?: { id: string; name: string } | null;
   to_branch?: { id: string; name: string } | null;
   user?: { email?: string | null } | null;
+}
+
+function transferToBranchId(t: TransferRow) {
+  return t.to_branch_id || t.to_branch?.id || "";
+}
+
+function transferFromBranchId(t: TransferRow) {
+  return t.from_branch_id || t.from_branch?.id || "";
 }
 
 function validateTransferLines(lines: StockLineItem[]): string | null {
@@ -166,9 +180,13 @@ function statusTone(s: string) {
 }
 
 export function Transfers() {
-  // Branch accounts: see transfers in/out of their branch; dispatch/receive/cancel is done centrally.
+  // Branch accounts: inventory is mostly view-only, but destination can Receive
+  // and sender can Cancel their own transfers (server-enforced).
   const readOnly = getInventoryReadOnly();
   const logoDataUri = useLogoDataUri();
+  const session = getSession();
+  const { branchId: scopeBranchId } = useBranchScope();
+  const myBranchId = session.branchId || scopeBranchId || "";
   const {
     products,
     branches,
@@ -193,6 +211,7 @@ export function Transfers() {
     counts: { PENDING: 0, DISPATCHED: 0, RECEIVED: 0, CANCELLED: 0 } as Record<string, number>,
     all: 0,
     unitsInTransit: 0,
+    incomingToReceive: 0,
   });
   const [cancelTarget, setCancelTarget] = useState<TransferRow | null>(null);
   useEffect(() => {
@@ -250,6 +269,7 @@ export function Transfers() {
           counts: { PENDING: 0, DISPATCHED: 0, RECEIVED: 0, CANCELLED: 0, ...(meta.statusCounts || {}) },
           all: Number(meta.allCount ?? meta.total ?? 0),
           unitsInTransit: Number(meta.unitsInTransit ?? 0),
+          incomingToReceive: Number(meta.incomingToReceive ?? 0),
         });
       } catch (e: any) {
         toast.error(e?.response?.data?.message || "Failed to load transfers");
@@ -415,8 +435,39 @@ export function Transfers() {
     }
   };
 
+  const canReceiveTransfer = (t: TransferRow) => {
+    if (t.status !== "DISPATCHED") return false;
+    if (!readOnly) return true;
+    return Boolean(myBranchId && transferToBranchId(t) === myBranchId);
+  };
+
+  const canCancelTransfer = (t: TransferRow) => {
+    if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
+    if (!readOnly) return true;
+    return Boolean(myBranchId && transferFromBranchId(t) === myBranchId);
+  };
+
+  const showIncomingToReceive = () => {
+    if (!myBranchId) {
+      setFilterStatus("DISPATCHED");
+      setPage(1);
+      return;
+    }
+    setFilterStatus("DISPATCHED");
+    setFilterTo(myBranchId);
+    setFilterFrom("all");
+    setPage(1);
+  };
+
   const updateStatus = async (id: string, status: string) => {
-    if (readOnly) return;
+    const row = transfers.find((t) => t.id === id) || detailRow;
+    if (status === "RECEIVED") {
+      if (!row || !canReceiveTransfer(row)) return;
+    } else if (status === "CANCELLED") {
+      if (!row || !canCancelTransfer(row)) return;
+    } else if (readOnly) {
+      return;
+    }
     setStatusBusyId(id);
     try {
       await apiClient.patch(`${API_BASE}/transfers/${id}/status`, { status });
@@ -621,8 +672,8 @@ export function Transfers() {
       >
         <Printer className="h-3.5 w-3.5" />
       </Button>
-      {t.status === "PENDING" ? (
-        (!readOnly ? <Button
+      {t.status === "PENDING" && !readOnly ? (
+        <Button
           size="sm"
           className="h-8 bg-sky-600 text-xs text-white hover:bg-sky-700"
           disabled={statusBusyId === t.id}
@@ -637,10 +688,10 @@ export function Transfers() {
               Dispatch
             </>
           )}
-        </Button> : null)
+        </Button>
       ) : null}
-      {t.status === "DISPATCHED" ? (
-        (!readOnly ? <Button
+      {canReceiveTransfer(t) ? (
+        <Button
           size="sm"
           className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700"
           disabled={statusBusyId === t.id}
@@ -655,10 +706,10 @@ export function Transfers() {
               Receive
             </>
           )}
-        </Button> : null)
+        </Button>
       ) : null}
-      {t.status === "PENDING" || t.status === "DISPATCHED" ? (
-        (!readOnly ? <Button
+      {canCancelTransfer(t) ? (
+        <Button
           size="sm"
           variant="ghost"
           className="h-8 w-8 p-0 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
@@ -670,7 +721,7 @@ export function Transfers() {
           }}
         >
           <X className="h-4 w-4" />
-        </Button> : null)
+        </Button>
       ) : null}
     </div>
   );
@@ -689,7 +740,9 @@ export function Transfers() {
           </div>
           <div className="min-w-0">
             <h1 className="truncate text-xl font-semibold tracking-tight text-slate-900 md:text-2xl">Transfers</h1>
-            <p className="truncate text-sm text-slate-500">Move stock between branches · dispatch, track and receive</p>
+            <p className="truncate text-sm text-slate-500">
+              New transfers go out immediately · destination taps Receive to add stock
+            </p>
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -976,15 +1029,6 @@ export function Transfers() {
       <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
         {[
           {
-            key: "PENDING",
-            label: "Pending",
-            value: stats.pending,
-            hint: "Created, not yet dispatched",
-            icon: Clock,
-            tone: "bg-amber-50 text-amber-600",
-            accent: "bg-amber-500",
-          },
-          {
             key: "DISPATCHED",
             label: "In transit",
             value: stats.dispatched,
@@ -992,6 +1036,15 @@ export function Transfers() {
             icon: Truck,
             tone: "bg-sky-50 text-sky-600",
             accent: "bg-sky-500",
+          },
+          {
+            key: "PENDING",
+            label: "Pending",
+            value: stats.pending,
+            hint: "Older drafts (legacy)",
+            icon: Clock,
+            tone: "bg-amber-50 text-amber-600",
+            accent: "bg-amber-500",
           },
           {
             key: "RECEIVED",
@@ -1047,6 +1100,32 @@ export function Transfers() {
         })}
       </div>
 
+      {statusMeta.incomingToReceive > 0 ? (
+        <button
+          type="button"
+          onClick={showIncomingToReceive}
+          className="flex w-full items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-left shadow-sm transition hover:border-emerald-300 hover:bg-emerald-100/70"
+        >
+          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
+            <Bell className="h-4 w-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-emerald-900">
+              {statusMeta.incomingToReceive} transfer
+              {statusMeta.incomingToReceive === 1 ? "" : "s"} waiting for you to receive
+            </p>
+            <p className="mt-0.5 text-xs text-emerald-800/80">
+              Stock is on the way to this branch. Open the list and tap{" "}
+              <span className="font-semibold">Receive</span> to add it to your inventory.
+            </p>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 self-center rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white">
+            <Inbox className="h-3.5 w-3.5" />
+            To receive
+          </span>
+        </button>
+      ) : null}
+
       {/* Filters */}
       <div className="overflow-hidden rounded-xl border border-indigo-100 bg-white shadow-sm">
         <div className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
@@ -1089,18 +1168,34 @@ export function Transfers() {
             <span className="mr-1 text-xs font-semibold text-indigo-900/80">Status</span>
             {[
               { value: "all", label: "All", count: statusMeta.all },
-              { value: "PENDING", label: "Pending", count: stats.pending },
               { value: "DISPATCHED", label: "In transit", count: stats.dispatched },
+              {
+                value: "TO_RECEIVE",
+                label: "To receive",
+                count: statusMeta.incomingToReceive,
+              },
               { value: "RECEIVED", label: "Received", count: stats.received },
+              { value: "PENDING", label: "Pending", count: stats.pending },
               { value: "CANCELLED", label: "Cancelled", count: stats.cancelled },
             ].map((chip) => {
-              const active = filterStatus === chip.value;
+              const active =
+                chip.value === "TO_RECEIVE"
+                  ? filterStatus === "DISPATCHED" &&
+                    !!myBranchId &&
+                    filterTo === myBranchId
+                  : filterStatus === chip.value &&
+                    !(chip.value === "DISPATCHED" && myBranchId && filterTo === myBranchId);
               return (
                 <button
                   key={chip.value}
                   type="button"
                   onClick={() => {
+                    if (chip.value === "TO_RECEIVE") {
+                      showIncomingToReceive();
+                      return;
+                    }
                     setFilterStatus(chip.value);
+                    if (chip.value !== "DISPATCHED") setFilterTo("all");
                     setPage(1);
                   }}
                   className={cn(
@@ -1216,7 +1311,9 @@ export function Transfers() {
             </span>
             <div className="min-w-0">
               <h2 className="text-base font-semibold tracking-tight text-slate-900">Transfer history</h2>
-              <p className="truncate text-xs text-slate-500">Dispatch sends goods · Receive adds them at the destination</p>
+              <p className="truncate text-xs text-slate-500">
+                Created transfers leave immediately · Receive adds stock at destination
+              </p>
             </div>
           </div>
           <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm">

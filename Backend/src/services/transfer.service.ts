@@ -58,7 +58,9 @@ export class TransferService {
           quantity: data.quantity,
           from_branch_id: data.fromBranchId,
           to_branch_id: data.toBranchId,
-          status: 'PENDING',
+          // Stock already leaves the source on create — start as in-transit so
+          // the destination only needs to Receive (no separate Dispatch step).
+          status: 'DISPATCHED',
           reference_no: referenceNo,
           reason: data.reason || 'Stock Replenishment',
           carrier_name: data.carrierName,
@@ -172,7 +174,8 @@ export class TransferService {
   async updateTransferStatus(
     id: string,
     status: TransferStatus,
-    userId?: string
+    userId?: string,
+    opts?: { actorBranchId?: string; isAdmin?: boolean },
   ) {
     const ALLOWED: Record<string, TransferStatus[]> = {
       PENDING: ['DISPATCHED', 'RECEIVED', 'CANCELLED'],
@@ -196,6 +199,19 @@ export class TransferService {
           400,
           `A ${transfer.status.toLowerCase()} transfer cannot be marked ${status.toLowerCase()}`,
         );
+      }
+
+      // Destination branch may only Receive; source (or admin) may Cancel.
+      if (opts?.actorBranchId && !opts.isAdmin) {
+        if (status === 'RECEIVED' && transfer.to_branch_id !== opts.actorBranchId) {
+          throw new AppError(403, 'Only the destination branch can mark this transfer as received');
+        }
+        if (status === 'CANCELLED' && transfer.from_branch_id !== opts.actorBranchId) {
+          throw new AppError(403, 'Only the sending branch (or admin) can cancel this transfer');
+        }
+        if (status === 'DISPATCHED') {
+          throw new AppError(403, 'Transfers are dispatched automatically when created');
+        }
       }
 
       const qty = asNumber(transfer.quantity);
@@ -312,7 +328,7 @@ export class TransferService {
       ? { ...where, status: params.status as any }
       : where;
 
-    const [total, transfers, byStatus, inTransit] = await Promise.all([
+    const [total, transfers, byStatus, inTransit, incomingToReceive] = await Promise.all([
       prisma.transfer.count({ where: listWhere }),
       prisma.transfer.findMany({
         where: listWhere,
@@ -331,6 +347,14 @@ export class TransferService {
         where: { ...where, status: { in: ['PENDING', 'DISPATCHED'] } },
         _sum: { quantity: true },
       }),
+      params.branchId
+        ? prisma.transfer.count({
+            where: {
+              to_branch_id: params.branchId,
+              status: 'DISPATCHED',
+            },
+          })
+        : Promise.resolve(0),
     ]);
 
     const statusCounts: Record<string, number> = { PENDING: 0, DISPATCHED: 0, RECEIVED: 0, CANCELLED: 0 };
@@ -346,6 +370,8 @@ export class TransferService {
         statusCounts,
         allCount: Object.values(statusCounts).reduce((a, b) => a + b, 0),
         unitsInTransit: asNumber(inTransit._sum.quantity || 0),
+        /** DISPATCHED transfers arriving at the scoped branch — waiting to Receive. */
+        incomingToReceive: incomingToReceive || 0,
       },
     };
   }

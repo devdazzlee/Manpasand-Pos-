@@ -14,10 +14,16 @@ export const createTransfer = asyncHandler(async (req: Request, res: Response) =
 });
 
 export const updateTransferStatus = asyncHandler(async (req: Request, res: Response) => {
+  const role = req.user?.role;
+  const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
   const transfer = await transferService.updateTransferStatus(
     req.params.id,
     req.body.status,
-    req.user?.id
+    req.user?.id,
+    {
+      actorBranchId: req.user?.branch_id,
+      isAdmin: Boolean(isAdmin) || role === 'WAREHOUSE_MANAGER' || role === 'PURCHASE_MANAGER',
+    },
   );
   new ApiResponse(transfer, 'Transfer status updated').send(res);
 });
