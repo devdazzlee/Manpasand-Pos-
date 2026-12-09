@@ -12,6 +12,15 @@ import { announceBranchScopeApplies, syncBranchScopeApplies, useBranchScope } fr
 import { useStore } from "@/lib/store";
 import { scrollMainToTop } from "@/lib/scroll-main";
 import { useDismissKeyboardOnScroll } from "@/hooks/use-dismiss-keyboard-on-scroll";
+import { toast } from "sonner";
+import {
+  OPEN_TRANSFERS_TO_RECEIVE,
+  requestOpenTransfersToReceive,
+  setIncomingTransferIncreaseHandler,
+  startIncomingTransferPoll,
+  stopIncomingTransferPoll,
+} from "@/lib/incoming-transfers";
+import { useIncomingTransferCount } from "@/hooks/use-incoming-transfers";
 
 import { CustomerHub } from "@/components/customer-hub/customer-hub";
 import { Reports } from "@/components/reports";
@@ -154,6 +163,8 @@ function readInitialSidebarOpen(): boolean {
 export function Dashboard({ onLogout }: DashboardProps) {
   const { activeTab, setActiveTab } = useDashboardTab();
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  // Keep poll alive for sidebar badge + runtime toasts (count unused here).
+  useIncomingTransferCount();
 
   // Header branch switcher: set during render so the page's first request
   // already carries (or skips) the branch filter.
@@ -163,6 +174,51 @@ export function Dashboard({ onLogout }: DashboardProps) {
   const { branchId: scopeBranchId } = useBranchScope();
   const queryClient = useQueryClient();
   const firstScope = useRef(true);
+
+  useEffect(() => {
+    const openSidebar = () => {
+      setSidebarOpen(true);
+      try {
+        localStorage.setItem(SIDEBAR_OPEN_KEY, "1");
+      } catch {
+        /* ignore */
+      }
+    };
+
+    startIncomingTransferPoll();
+    setIncomingTransferIncreaseHandler((next, delta) => {
+      const label =
+        delta === 1
+          ? "1 new stock transfer is waiting for you"
+          : `${delta} new stock transfers are waiting for you`;
+      toast.message("Stock arriving", {
+        id: "incoming-transfers",
+        description: `${label} · ${next} total to receive`,
+        duration: 12000,
+        action: {
+          label: "Open Transfers",
+          onClick: () => {
+            requestOpenTransfersToReceive();
+            setActiveTab("transfers");
+            openSidebar();
+          },
+        },
+      });
+    });
+
+    // Fired by sidebar badge / toast after focus flag is stored — only navigate.
+    const onOpenTransfers = () => {
+      setActiveTab("transfers");
+      openSidebar();
+    };
+    window.addEventListener(OPEN_TRANSFERS_TO_RECEIVE, onOpenTransfers);
+
+    return () => {
+      setIncomingTransferIncreaseHandler(null);
+      window.removeEventListener(OPEN_TRANSFERS_TO_RECEIVE, onOpenTransfers);
+      stopIncomingTransferPoll();
+    };
+  }, [setActiveTab]);
   useEffect(() => {
     if (firstScope.current) {
       firstScope.current = false;

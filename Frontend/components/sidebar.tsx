@@ -27,6 +27,8 @@ import {
 } from "@/lib/dashboard-tabs";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useIncomingTransferCount } from "@/hooks/use-incoming-transfers";
+import { requestOpenTransfersToReceive } from "@/lib/incoming-transfers";
 import {
   Store,
   LayoutDashboard,
@@ -635,12 +637,14 @@ export function Sidebar({
     "sales",
     "inv-overview",
     "inv-stock",
+    "inv-stock-ops",
     "inv-insights",
     "inv-master",
     "customers",
     "staff",
     "system",
   ]);
+  const incomingToReceive = useIncomingTransferCount();
   const [role, setRole] = useState<UserRole | null>(null);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -740,13 +744,27 @@ export function Sidebar({
   };
 
   const handleMenuClick = (itemId: string) => {
+    if (itemId === "transfers" && incomingToReceive > 0) {
+      requestOpenTransfersToReceive();
+    }
     setActiveTab(itemId);
   };
+
+  useEffect(() => {
+    if (incomingToReceive <= 0) return;
+    setExpandedSections((prev) =>
+      prev.includes("inv-stock-ops") ? prev : [...prev, "inv-stock-ops"],
+    );
+  }, [incomingToReceive]);
 
   const renderMenuItem = (item: SidebarMenuItem, extraClassName?: string) => {
     const Icon = item.icon;
     const isActive = activeTab === item.id;
     const href = buildDashboardTabHref(item.id);
+    const liveBadge =
+      item.id === "transfers" && incomingToReceive > 0
+        ? String(incomingToReceive > 99 ? "99+" : incomingToReceive)
+        : item.badge;
 
     return (
       <a
@@ -758,6 +776,9 @@ export function Sidebar({
           isActive
             ? "bg-blue-600 text-white shadow-sm hover:bg-blue-700 hover:text-white"
             : "text-gray-700 hover:bg-gray-100",
+          item.id === "transfers" && incomingToReceive > 0 && !isActive
+            ? "bg-emerald-50 text-emerald-900 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100"
+            : null,
           extraClassName
         )}
         onClick={(e) => {
@@ -769,15 +790,28 @@ export function Sidebar({
         }}
       >
         <Icon className="mr-3 h-4 w-4" />
-        {item.label}
-        {item.badge && (
+        <span className="truncate">{item.label}</span>
+        {liveBadge ? (
           <Badge
-            variant={item.badge === "Live" ? "destructive" : "secondary"}
-            className="ml-auto text-xs"
+            variant={
+              item.id === "transfers" && incomingToReceive > 0
+                ? "default"
+                : liveBadge === "Live"
+                  ? "destructive"
+                  : "secondary"
+            }
+            className={cn(
+              "ml-auto shrink-0 text-xs tabular-nums",
+              item.id === "transfers" && incomingToReceive > 0
+                ? isActive
+                  ? "bg-white/20 text-white hover:bg-white/25"
+                  : "animate-pulse bg-emerald-600 text-white hover:bg-emerald-600"
+                : null,
+            )}
           >
-            {item.badge}
+            {liveBadge}
           </Badge>
-        )}
+        ) : null}
       </a>
     );
   };
@@ -828,7 +862,14 @@ export function Sidebar({
                       className="mb-2 h-8 w-full justify-between text-xs font-semibold uppercase tracking-wider text-gray-500"
                       onClick={() => toggleSection(section.id)}
                     >
-                      {section.label}
+                      <span className="flex min-w-0 items-center gap-2">
+                        {section.label}
+                        {section.id === "inv-stock-ops" && incomingToReceive > 0 ? (
+                          <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold normal-case tracking-normal text-white tabular-nums">
+                            {incomingToReceive > 99 ? "99+" : incomingToReceive}
+                          </span>
+                        ) : null}
+                      </span>
                       {expandedSections.includes(section.id) ? (
                         <ChevronDown className="h-3 w-3" />
                       ) : (
