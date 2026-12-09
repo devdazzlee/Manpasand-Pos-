@@ -38,5 +38,6 @@ export const listTransfersSchema = z.object({
     startDate: z.string().optional(),
     endDate: z.string().optional(),
     search: z.string().optional(),
+    incomingOnly: z.string().optional(),
   }),
 });

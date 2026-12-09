@@ -294,14 +294,19 @@ export class TransferService {
     endDate?: Date;
     branchId?: string;
     search?: string;
+    /** List only rows waiting at branchId; chip counts ignore this overlay. */
+    incomingOnly?: boolean;
   }) {
     const page = Math.max(params.page || 1, 1);
     const limit = Math.min(Math.max(params.limit || 20, 1), 100);
     const skip = (page - 1) * limit;
+    const incomingOnly = Boolean(params.incomingOnly && params.branchId);
 
+    // Base filters for status chip counts (ignore status + incoming-only overlay).
     const where: Prisma.TransferWhereInput = {};
     if (params.fromBranchId) where.from_branch_id = params.fromBranchId;
-    if (params.toBranchId) where.to_branch_id = params.toBranchId;
+    // incomingOnly overlays destination on the list only — keep chip counts on branch scope.
+    if (!incomingOnly && params.toBranchId) where.to_branch_id = params.toBranchId;
     if (params.productId) where.product_id = params.productId;
     const and: Prisma.TransferWhereInput[] = [];
     if (params.branchId) {
@@ -328,11 +333,19 @@ export class TransferService {
       if (params.endDate) where.transfer_date.lte = params.endDate;
     }
 
-    // Status counts ignore the status filter so the chips/cards show the
-    // whole picture for the other filters.
-    const listWhere: Prisma.TransferWhereInput = params.status
+    // Status counts ignore status + incomingOnly so chips stay stable while browsing.
+    let listWhere: Prisma.TransferWhereInput = params.status
       ? { ...where, status: params.status as any }
-      : where;
+      : { ...where };
+    if (incomingOnly && params.branchId) {
+      listWhere = {
+        ...where,
+        to_branch_id: params.branchId,
+        status: 'DISPATCHED',
+      };
+    }
+
+    const incomingBranchId = params.branchId || undefined;
 
     const [total, transfers, byStatus, inTransit, incomingToReceive] = await Promise.all([
       prisma.transfer.count({ where: listWhere }),
@@ -353,10 +366,10 @@ export class TransferService {
         where: { ...where, status: { in: ['PENDING', 'DISPATCHED'] } },
         _sum: { quantity: true },
       }),
-      params.branchId
+      incomingBranchId
         ? prisma.transfer.count({
             where: {
-              to_branch_id: params.branchId,
+              to_branch_id: incomingBranchId,
               status: 'DISPATCHED',
             },
           })

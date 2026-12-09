@@ -39,6 +39,12 @@ export const listTransfers = asyncHandler(async (req: Request, res: Response) =>
   const query = req.query as any;
   const startDate = query.startDate ? new Date(query.startDate) : undefined;
   const endDate = query.endDate ? new Date(query.endDate) : undefined;
+  const incomingRaw = query.incomingOnly;
+  const incomingOnly =
+    incomingRaw === true ||
+    incomingRaw === 1 ||
+    incomingRaw === '1' ||
+    incomingRaw === 'true';
   const result = await transferService.listTransfers({
     page: Number(query.page) || 1,
     limit: Number(query.limit) || 20,
@@ -50,6 +56,7 @@ export const listTransfers = asyncHandler(async (req: Request, res: Response) =>
     startDate,
     endDate,
     search: query.search ? String(query.search) : undefined,
+    incomingOnly,
   });
   new ApiResponse(result.data, 'Transfers retrieved', 200, true, result.meta).send(res);
 });

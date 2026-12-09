@@ -230,6 +230,8 @@ export function Transfers() {
   const [filterFrom, setFilterFrom] = useState("all");
   const [filterTo, setFilterTo] = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
+  /** Dedicated mode — does not mutate From/To dropdowns (keeps chip counts stable). */
+  const [toReceiveMode, setToReceiveMode] = useState(false);
   const [filterStart, setFilterStart] = useState<Date | undefined>();
   const [filterEnd, setFilterEnd] = useState<Date | undefined>();
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
@@ -252,19 +254,25 @@ export function Transfers() {
     async (pg = page) => {
       setLoading(true);
       try {
-        const params: Record<string, string | number> = {
+        const params: Record<string, string | number | boolean> = {
           page: pg,
           limit: pageSize,
         };
         if (debouncedSearch) params.search = debouncedSearch;
         if (filterFrom !== "all") params.fromBranchId = filterFrom;
-        if (filterTo !== "all") params.toBranchId = filterTo;
-        if (filterStatus !== "all") params.status = filterStatus;
         if (filterStart) params.startDate = filterStart.toISOString();
         if (filterEnd) {
           const e = new Date(filterEnd);
           e.setHours(23, 59, 59, 999);
           params.endDate = e.toISOString();
+        }
+        if (toReceiveMode && myBranchId) {
+          // List only: destination + in transit. Chip counts stay on base filters.
+          params.incomingOnly = "1";
+          params.branchId = myBranchId;
+        } else {
+          if (filterTo !== "all") params.toBranchId = filterTo;
+          if (filterStatus !== "all") params.status = filterStatus;
         }
         const res = await apiClient.get(`${API_BASE}/transfers`, { params });
         setTransfers(res.data?.data || []);
@@ -283,7 +291,18 @@ export function Transfers() {
         setLoading(false);
       }
     },
-    [page, pageSize, debouncedSearch, filterFrom, filterTo, filterStatus, filterStart, filterEnd],
+    [
+      page,
+      pageSize,
+      debouncedSearch,
+      filterFrom,
+      filterTo,
+      filterStatus,
+      filterStart,
+      filterEnd,
+      toReceiveMode,
+      myBranchId,
+    ],
   );
 
   const fetchStockLevels = useCallback(async () => {
@@ -345,15 +364,17 @@ export function Transfers() {
   const activeFilterCount =
     (searchQuery.trim() ? 1 : 0) +
     (filterFrom !== "all" ? 1 : 0) +
-    (filterTo !== "all" ? 1 : 0) +
-    (filterStatus !== "all" ? 1 : 0) +
+    (filterTo !== "all" && !toReceiveMode ? 1 : 0) +
+    (filterStatus !== "all" && !toReceiveMode ? 1 : 0) +
+    (toReceiveMode ? 1 : 0) +
     (filterStart || filterEnd ? 1 : 0);
 
   const hasActiveFilters =
     searchQuery.trim() !== "" ||
     filterFrom !== "all" ||
-    filterTo !== "all" ||
-    filterStatus !== "all" ||
+    (filterTo !== "all" && !toReceiveMode) ||
+    (filterStatus !== "all" && !toReceiveMode) ||
+    toReceiveMode ||
     !!filterStart ||
     !!filterEnd;
 
@@ -362,6 +383,7 @@ export function Transfers() {
     setFilterFrom("all");
     setFilterTo("all");
     setFilterStatus("all");
+    setToReceiveMode(false);
     setFilterStart(undefined);
     setFilterEnd(undefined);
     setPage(1);
@@ -447,22 +469,29 @@ export function Transfers() {
     return Boolean(myBranchId && transferToBranchId(t) === myBranchId);
   };
 
-  // Cancel only at the source; admins with no branch selected may still cancel.
+  // Cancel / Dispatch only at the source. Unrelated branches see neither.
+  // Company-wide admin (no branch selected) may still cancel.
   const canCancelTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
     if (myBranchId) return transferFromBranchId(t) === myBranchId;
     return !readOnly;
   };
 
+  const canDispatchTransfer = (t: TransferRow) => {
+    if (t.status !== "PENDING") return false;
+    if (myBranchId) return transferFromBranchId(t) === myBranchId;
+    return !readOnly;
+  };
+
   const showIncomingToReceive = useCallback(() => {
     if (!myBranchId) {
-      setFilterStatus("DISPATCHED");
-      setPage(1);
+      toast.message("Select a branch first", {
+        description: "Switch to the destination branch to see stock waiting to receive.",
+      });
       return;
     }
-    setFilterStatus("DISPATCHED");
-    setFilterTo(myBranchId);
-    setFilterFrom("all");
+    setToReceiveMode(true);
+    setFilterStatus("all");
     setPage(1);
   }, [myBranchId]);
 
@@ -694,7 +723,7 @@ export function Transfers() {
       >
         <Printer className="h-3.5 w-3.5" />
       </Button>
-      {t.status === "PENDING" && !readOnly ? (
+      {canDispatchTransfer(t) ? (
         <Button
           size="sm"
           className="h-8 bg-sky-600 text-xs text-white hover:bg-sky-700"
@@ -1088,12 +1117,13 @@ export function Transfers() {
           },
         ].map((card) => {
           const Icon = card.icon;
-          const selected = filterStatus === card.key;
+          const selected = !toReceiveMode && filterStatus === card.key;
           return (
             <button
               key={card.key}
               type="button"
               onClick={() => {
+                setToReceiveMode(false);
                 setFilterStatus(selected && card.key !== "all" ? "all" : card.key);
                 setPage(1);
               }}
@@ -1213,11 +1243,8 @@ export function Transfers() {
             ].map((chip) => {
               const active =
                 chip.value === "TO_RECEIVE"
-                  ? filterStatus === "DISPATCHED" &&
-                    !!myBranchId &&
-                    filterTo === myBranchId
-                  : filterStatus === chip.value &&
-                    !(chip.value === "DISPATCHED" && myBranchId && filterTo === myBranchId);
+                  ? toReceiveMode
+                  : !toReceiveMode && filterStatus === chip.value;
               const isToReceive = chip.value === "TO_RECEIVE";
               return (
                 <button
@@ -1228,8 +1255,8 @@ export function Transfers() {
                       showIncomingToReceive();
                       return;
                     }
+                    setToReceiveMode(false);
                     setFilterStatus(chip.value);
-                    if (chip.value !== "DISPATCHED") setFilterTo("all");
                     setPage(1);
                   }}
                   className={cn(
@@ -1280,6 +1307,7 @@ export function Transfers() {
               <Select
                 value={filterFrom}
                 onValueChange={(v) => {
+                  setToReceiveMode(false);
                   setFilterFrom(v);
                   setPage(1);
                 }}
@@ -1302,6 +1330,7 @@ export function Transfers() {
               <Select
                 value={filterTo}
                 onValueChange={(v) => {
+                  setToReceiveMode(false);
                   setFilterTo(v);
                   setPage(1);
                 }}
