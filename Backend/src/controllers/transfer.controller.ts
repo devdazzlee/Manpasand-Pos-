@@ -13,24 +13,43 @@ export const createTransfer = asyncHandler(async (req: Request, res: Response) =
   new ApiResponse(transfer, 'Transfer created successfully', 201).send(res);
 });
 
-export const updateTransferStatus = asyncHandler(async (req: Request, res: Response) => {
+function actorContext(req: Request) {
   const role = req.user?.role;
   const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
   const companyWide =
     Boolean(isAdmin) || role === 'WAREHOUSE_MANAGER' || role === 'PURCHASE_MANAGER';
-  // Prefer JWT branch; admins acting via header/scope may pass branchId in the body.
   const actorBranchId =
     req.user?.branch_id ||
     (typeof req.body?.branchId === 'string' ? req.body.branchId : undefined) ||
     (typeof req.query?.branchId === 'string' ? (req.query.branchId as string) : undefined);
+  return { actorBranchId, isAdmin: companyWide };
+}
+
+export const updateTransfer = asyncHandler(async (req: Request, res: Response) => {
+  const ctx = actorContext(req);
+  const transfer = await transferService.updateTransfer(
+    req.params.id,
+    {
+      quantity: req.body.quantity,
+      notes: req.body.notes,
+      reason: req.body.reason,
+      carrierName: req.body.carrierName,
+      vehicleNo: req.body.vehicleNo,
+      receiverName: req.body.receiverName,
+    },
+    req.user?.id,
+    ctx,
+  );
+  new ApiResponse(transfer, 'Transfer updated').send(res);
+});
+
+export const updateTransferStatus = asyncHandler(async (req: Request, res: Response) => {
+  const ctx = actorContext(req);
   const transfer = await transferService.updateTransferStatus(
     req.params.id,
     req.body.status,
     req.user?.id,
-    {
-      actorBranchId,
-      isAdmin: companyWide,
-    },
+    ctx,
   );
   new ApiResponse(transfer, 'Transfer status updated').send(res);
 });

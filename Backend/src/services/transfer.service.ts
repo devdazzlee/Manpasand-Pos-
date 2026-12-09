@@ -171,6 +171,120 @@ export class TransferService {
     });
   }
 
+  /**
+   * Correct quantity (and optional notes/reason) while stock is still in transit.
+   * Adjusts source on-hand by the difference; if destination was already credited
+   * (legacy transfers), adjusts destination too.
+   */
+  async updateTransfer(
+    id: string,
+    data: {
+      quantity?: number;
+      notes?: string | null;
+      reason?: string | null;
+      carrierName?: string | null;
+      vehicleNo?: string | null;
+      receiverName?: string | null;
+    },
+    userId?: string,
+    opts?: { actorBranchId?: string; isAdmin?: boolean },
+  ) {
+    const hasQty = data.quantity != null;
+    const hasMeta =
+      data.notes !== undefined ||
+      data.reason !== undefined ||
+      data.carrierName !== undefined ||
+      data.vehicleNo !== undefined ||
+      data.receiverName !== undefined;
+    if (!hasQty && !hasMeta) {
+      throw new AppError(400, 'Nothing to update');
+    }
+    if (hasQty && !(Number(data.quantity) > 0)) {
+      throw new AppError(400, 'Quantity must be greater than 0');
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const transfer = await tx.transfer.findUnique({
+        where: { id },
+        include: { product: true, from_branch: true, to_branch: true },
+      });
+      if (!transfer) throw new AppError(404, 'Transfer not found');
+      if (transfer.status !== 'PENDING' && transfer.status !== 'DISPATCHED') {
+        throw new AppError(
+          400,
+          'Only in-transit transfers can be edited. Cancel and recreate after receive if needed.',
+        );
+      }
+
+      // Sender branch, or company-wide admin.
+      if (!opts?.isAdmin) {
+        if (!opts?.actorBranchId || transfer.from_branch_id !== opts.actorBranchId) {
+          throw new AppError(403, 'Only the sending branch (or admin) can edit this transfer');
+        }
+      } else if (opts.actorBranchId && transfer.from_branch_id !== opts.actorBranchId) {
+        // Admin pinned to a branch that is not the sender.
+        throw new AppError(403, 'Switch to the sending branch to edit this transfer');
+      }
+
+      const updateData: Prisma.TransferUpdateInput = {};
+      if (data.notes !== undefined) updateData.notes = data.notes;
+      if (data.reason !== undefined) updateData.reason = data.reason;
+      if (data.carrierName !== undefined) updateData.carrier_name = data.carrierName;
+      if (data.vehicleNo !== undefined) updateData.vehicle_no = data.vehicleNo;
+      if (data.receiverName !== undefined) updateData.receiver_name = data.receiverName;
+
+      if (hasQty) {
+        const oldQty = asNumber(transfer.quantity);
+        const newQty = asNumber(data.quantity);
+        if (oldQty !== newQty) {
+          updateData.quantity = newQty;
+          const sourceDelta = addDecimal(oldQty, -newQty); // + when qty reduced (return to source)
+          if (asNumber(sourceDelta) !== 0) {
+            const ref = transfer.reference_no || transfer.id;
+            await this.changeStock(tx, {
+              productId: transfer.product_id,
+              branchId: transfer.from_branch_id,
+              delta: asNumber(sourceDelta),
+              movementType: asNumber(sourceDelta) < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN',
+              referenceId: transfer.id,
+              referenceType: 'transfer_edit',
+              notes: `Transfer qty corrected ${oldQty} → ${newQty} - ${ref}`,
+              userId,
+            });
+          }
+          const credited = await this.destinationCredited(tx, transfer.id, transfer.to_branch_id);
+          if (credited) {
+            const destDelta = addDecimal(newQty, -oldQty);
+            if (asNumber(destDelta) !== 0) {
+              const ref = transfer.reference_no || transfer.id;
+              await this.changeStock(tx, {
+                productId: transfer.product_id,
+                branchId: transfer.to_branch_id,
+                delta: asNumber(destDelta),
+                movementType: asNumber(destDelta) < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN',
+                referenceId: transfer.id,
+                referenceType: 'transfer_edit',
+                notes: `Transfer qty corrected at destination ${oldQty} → ${newQty} - ${ref}`,
+                userId,
+              });
+            }
+          }
+        }
+      }
+
+      return tx.transfer.update({
+        where: { id },
+        data: updateData,
+        include: {
+          product: true,
+          from_branch: true,
+          to_branch: true,
+          user: { select: { email: true } },
+        },
+      });
+    });
+  }
+
   async updateTransferStatus(
     id: string,
     status: TransferStatus,

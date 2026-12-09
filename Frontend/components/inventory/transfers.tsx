@@ -49,6 +49,7 @@ import {
   ArrowRightLeft,
   Inbox,
   Bell,
+  Pencil,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -220,6 +221,10 @@ export function Transfers() {
     incomingToReceive: 0,
   });
   const [cancelTarget, setCancelTarget] = useState<TransferRow | null>(null);
+  const [editTarget, setEditTarget] = useState<TransferRow | null>(null);
+  const [editQty, setEditQty] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
@@ -483,6 +488,19 @@ export function Transfers() {
     return !readOnly;
   };
 
+  // Edit qty only while in transit, and only from the sending branch (or admin).
+  const canEditTransfer = (t: TransferRow) => {
+    if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
+    if (myBranchId) return transferFromBranchId(t) === myBranchId;
+    return !readOnly;
+  };
+
+  const openEditTransfer = (t: TransferRow) => {
+    setEditTarget(t);
+    setEditQty(String(Number(t.quantity) || ""));
+    setEditNotes(t.notes || "");
+  };
+
   const showIncomingToReceive = useCallback(() => {
     if (!myBranchId) {
       toast.message("Select a branch first", {
@@ -505,6 +523,36 @@ export function Transfers() {
     window.addEventListener(OPEN_TRANSFERS_TO_RECEIVE, applyFocus);
     return () => window.removeEventListener(OPEN_TRANSFERS_TO_RECEIVE, applyFocus);
   }, [showIncomingToReceive]);
+
+  const saveEditTransfer = async () => {
+    if (!editTarget || !canEditTransfer(editTarget)) return;
+    const qty = Number(editQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      toast.error("Enter a quantity greater than 0");
+      return;
+    }
+    setEditSaving(true);
+    try {
+      const res = await apiClient.patch(`${API_BASE}/transfers/${editTarget.id}`, {
+        quantity: qty,
+        notes: editNotes.trim() || null,
+        ...(myBranchId ? { branchId: myBranchId } : {}),
+      });
+      toast.success("Transfer updated — quantity corrected");
+      setEditTarget(null);
+      fetchTransfers();
+      fetchStockLevels();
+      void refreshIncomingTransfers({ silent: true });
+      const updated = res.data?.data;
+      if (detailRow?.id === editTarget.id) {
+        setDetailRow(updated || { ...detailRow, quantity: qty, notes: editNotes.trim() || null });
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "Failed to update transfer");
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   const updateStatus = async (id: string, status: string) => {
     const row = transfers.find((t) => t.id === id) || detailRow;
@@ -723,6 +771,21 @@ export function Transfers() {
       >
         <Printer className="h-3.5 w-3.5" />
       </Button>
+      {canEditTransfer(t) ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className={cn("h-8 border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 hover:text-amber-900", compact ? "w-8 p-0" : "text-xs")}
+          title="Edit quantity"
+          onClick={(e) => {
+            e.stopPropagation();
+            openEditTransfer(t);
+          }}
+        >
+          <Pencil className={cn("h-3.5 w-3.5", !compact && "mr-1")} />
+          {!compact ? "Edit" : null}
+        </Button>
+      ) : null}
       {canDispatchTransfer(t) ? (
         <Button
           size="sm"
@@ -1714,6 +1777,81 @@ export function Transfers() {
           </Button>
         </DetailSheetFooter>
       </DetailSheet>
+
+      {/* Edit quantity (in-transit only) */}
+      {editTarget ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-50 text-amber-700">
+                <Pencil className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold text-slate-900">Edit transfer quantity</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  Correct the qty if it was entered wrong. Stock at the source branch updates by the difference.
+                </p>
+                <p className="mt-2 truncate text-sm font-medium text-slate-900">
+                  {editTarget.product?.name || "Product"}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {editTarget.from_branch?.name || "—"} → {editTarget.to_branch?.name || "—"}
+                  {editTarget.reference_no ? ` · ${editTarget.reference_no}` : ""}
+                </p>
+                <div className="mt-4 space-y-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-transfer-qty">Quantity</Label>
+                    <Input
+                      id="edit-transfer-qty"
+                      type="number"
+                      min="0.001"
+                      step="any"
+                      inputMode="decimal"
+                      value={editQty}
+                      onChange={(e) => setEditQty(e.target.value)}
+                      className="h-10 tabular-nums"
+                      autoFocus
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Current: {formatQty(Number(editTarget.quantity) || 0)}
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-transfer-notes">Notes (optional)</Label>
+                    <Textarea
+                      id="edit-transfer-notes"
+                      value={editNotes}
+                      onChange={(e) => setEditNotes(e.target.value)}
+                      rows={2}
+                      placeholder="Why was qty corrected?"
+                      className="resize-none text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={editSaving}
+                onClick={() => setEditTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                className="bg-amber-600 text-white hover:bg-amber-700"
+                disabled={editSaving}
+                onClick={() => void saveEditTransfer()}
+              >
+                {editSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                Save quantity
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Cancel confirmation */}
       {cancelTarget ? (

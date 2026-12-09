@@ -26,6 +26,32 @@ export const updateTransferStatusSchema = z.object({
   }),
 });
 
+export const updateTransferSchema = z.object({
+  params: z.object({
+    id: z.string().min(1, 'Transfer ID is required'),
+  }),
+  body: z
+    .object({
+      quantity: z.number().positive('Quantity must be greater than 0').optional(),
+      notes: z.string().nullable().optional(),
+      reason: z.string().nullable().optional(),
+      carrierName: z.string().nullable().optional(),
+      vehicleNo: z.string().nullable().optional(),
+      receiverName: z.string().nullable().optional(),
+      branchId: z.string().optional(),
+    })
+    .refine(
+      (b) =>
+        b.quantity != null ||
+        b.notes !== undefined ||
+        b.reason !== undefined ||
+        b.carrierName !== undefined ||
+        b.vehicleNo !== undefined ||
+        b.receiverName !== undefined,
+      { message: 'Nothing to update' },
+    ),
+});
+
 export const listTransfersSchema = z.object({
   query: z.object({
     page: z.string().optional().default('1'),

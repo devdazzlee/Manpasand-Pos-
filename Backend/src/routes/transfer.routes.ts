@@ -5,6 +5,7 @@ import { prisma } from '../prisma/client';
 import { authenticate, authorize } from '../middleware/auth.middleware';
 import {
   createTransfer,
+  updateTransfer,
   updateTransferStatus,
   listTransfers,
   getTransferById,
@@ -12,6 +13,7 @@ import {
 } from '../controllers/transfer.controller';
 import {
   createTransferSchema,
+  updateTransferSchema,
   updateTransferStatusSchema,
   listTransfersSchema,
 } from '../validations/transfer.validation';
@@ -34,6 +36,7 @@ router.param(
 );
 router.post('/', validate(createTransferSchema), createTransfer);
 router.patch('/:id/status', validate(updateTransferStatusSchema), updateTransferStatus);
+router.patch('/:id', validate(updateTransferSchema), updateTransfer);
 router.get('/pending', getPendingTransfers);
 router.get('/', validate(listTransfersSchema), listTransfers);
 router.get('/:id', getTransferById);

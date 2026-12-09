@@ -116,10 +116,10 @@ const BRANCH_READONLY_INVENTORY_PREFIXES = [
 const isBranchInventoryWrite = (req: Request) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return false;
   const path = apiPath(req);
-  // Destination branches must be able to Receive (and senders Cancel) transfers.
+  // Destination may Receive; sender may Cancel / edit qty on open transfers.
   if (
     req.method === 'PATCH' &&
-    /^\/transfers\/[^/]+\/status$/.test(path)
+    (/^\/transfers\/[^/]+\/status$/.test(path) || /^\/transfers\/[^/]+$/.test(path))
   ) {
     return false;
   }
