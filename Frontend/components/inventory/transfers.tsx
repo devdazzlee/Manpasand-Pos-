@@ -488,10 +488,15 @@ export function Transfers() {
     return !readOnly;
   };
 
-  // Edit qty only while in transit, and only from the sending branch (or admin).
+  // Edit qty while in transit — sender or destination (or company-wide admin).
   const canEditTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
-    if (myBranchId) return transferFromBranchId(t) === myBranchId;
+    if (myBranchId) {
+      return (
+        transferFromBranchId(t) === myBranchId ||
+        transferToBranchId(t) === myBranchId
+      );
+    }
     return !readOnly;
   };
 
@@ -1789,7 +1794,7 @@ export function Transfers() {
               <div className="min-w-0 flex-1">
                 <h3 className="text-base font-semibold text-slate-900">Edit transfer quantity</h3>
                 <p className="mt-1 text-sm text-slate-600">
-                  Correct the qty if it was entered wrong. Stock at the source branch updates by the difference.
+                  Correct the qty if it was entered wrong. Source stock updates by the difference (works on sender or receiver before Receive).
                 </p>
                 <p className="mt-2 truncate text-sm font-medium text-slate-900">
                   {editTarget.product?.name || "Product"}

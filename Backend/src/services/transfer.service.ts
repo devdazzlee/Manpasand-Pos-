@@ -216,14 +216,27 @@ export class TransferService {
         );
       }
 
-      // Sender branch, or company-wide admin.
+      // Sender or destination (or company-wide admin) may correct qty while in transit.
       if (!opts?.isAdmin) {
-        if (!opts?.actorBranchId || transfer.from_branch_id !== opts.actorBranchId) {
-          throw new AppError(403, 'Only the sending branch (or admin) can edit this transfer');
+        const onRoute =
+          opts?.actorBranchId &&
+          (transfer.from_branch_id === opts.actorBranchId ||
+            transfer.to_branch_id === opts.actorBranchId);
+        if (!onRoute) {
+          throw new AppError(
+            403,
+            'Only the sending or receiving branch (or admin) can edit this transfer',
+          );
         }
-      } else if (opts.actorBranchId && transfer.from_branch_id !== opts.actorBranchId) {
-        // Admin pinned to a branch that is not the sender.
-        throw new AppError(403, 'Switch to the sending branch to edit this transfer');
+      } else if (
+        opts.actorBranchId &&
+        transfer.from_branch_id !== opts.actorBranchId &&
+        transfer.to_branch_id !== opts.actorBranchId
+      ) {
+        throw new AppError(
+          403,
+          'Switch to the sending or receiving branch to edit this transfer',
+        );
       }
 
       const updateData: Prisma.TransferUpdateInput = {};
