@@ -53,19 +53,24 @@ import {
   FileText,
   ArrowUpNarrowWide,
   ArrowDownWideNarrow,
+  MoreHorizontal,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar as CalendarComponent } from "@/components/ui/calendar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { format } from "date-fns";
 import apiClient from "@/lib/apiClient";
 import { API_BASE } from "@/config/constants";
 import { toast } from "sonner";
 import { usePosData } from "@/hooks/use-pos-data";
 import { PageLoader } from "@/components/ui/page-loader";
-import { InventoryCardGrid } from "@/components/inventory/stock-ops/inventory-card-grid";
-import { TransactionRecordCard } from "@/components/inventory/stock-ops/transaction-record-card";
 import { InventoryKpiGrid } from "@/components/inventory/stock-ops/inventory-kpi-grid";
 import { formatQty } from "@/components/inventory/stock-ops/export-utils";
 import { useLogoDataUri } from "@/hooks/use-logo-data-uri";
@@ -842,121 +847,138 @@ export function Transfers() {
     ? new Date(form.estimatedArrival)
     : undefined;
 
-  const statusActions = (t: TransferRow, compact = false) => (
-    <div className="flex flex-wrap items-center gap-1.5 justify-end">
-      <Button
-        size="sm"
-        variant="ghost"
-        className={cn("h-8", compact ? "px-2" : "text-xs")}
-        onClick={(e) => {
-          e.stopPropagation();
-          openDetail(t);
-        }}
+  const statusActions = (t: TransferRow, layout: "table" | "card" | "detail" = "table") => {
+    const busy = statusBusyId === t.id;
+    const showDispatch = canDispatchTransfer(t);
+    const showReceive = canReceiveTransfer(t);
+    const showReject = canRejectTransfer(t);
+    const showCancel = canCancelTransfer(t);
+    const showEdit = canEditTransfer(t);
+    const hasMore = showReject || showCancel || showEdit;
+    const isCard = layout === "card";
+    const isDetail = layout === "detail";
+
+    const iconBtn =
+      "h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-slate-900";
+
+    return (
+      <div
+        className={cn(
+          "flex items-center gap-2",
+          isCard ? "w-full justify-between" : "justify-end",
+          isDetail && "flex-wrap",
+        )}
+        onClick={(e) => e.stopPropagation()}
       >
-        <Eye className="h-3.5 w-3.5 mr-1" />
-        {!compact ? "View" : null}
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        className="h-8 w-8 p-0"
-        onClick={(e) => {
-          e.stopPropagation();
-          printSlip(t);
-        }}
-        title="Print slip"
-      >
-        <Printer className="h-3.5 w-3.5" />
-      </Button>
-      {canEditTransfer(t) ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className={cn("h-8 border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 hover:text-amber-900", compact ? "w-8 p-0" : "text-xs")}
-          title="Edit quantity"
-          onClick={(e) => {
-            e.stopPropagation();
-            openEditTransfer(t);
-          }}
-        >
-          <Pencil className={cn("h-3.5 w-3.5", !compact && "mr-1")} />
-          {!compact ? "Edit" : null}
-        </Button>
-      ) : null}
-      {canDispatchTransfer(t) ? (
-        <Button
-          size="sm"
-          className="h-8 bg-sky-600 text-xs text-white hover:bg-sky-700"
-          disabled={statusBusyId === t.id}
-          onClick={(e) => {
-            e.stopPropagation();
-            updateStatus(t.id, "DISPATCHED");
-          }}
-        >
-          {statusBusyId === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
-            <>
-              <Truck className="mr-1 h-3.5 w-3.5" />
-              Dispatch
-            </>
-          )}
-        </Button>
-      ) : null}
-      {canReceiveTransfer(t) ? (
-        <Button
-          size="sm"
-          className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700"
-          disabled={statusBusyId === t.id}
-          onClick={(e) => {
-            e.stopPropagation();
-            updateStatus(t.id, "RECEIVED");
-          }}
-        >
-          {statusBusyId === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
-            <>
-              <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
-              Receive
-            </>
-          )}
-        </Button>
-      ) : null}
-      {canRejectTransfer(t) ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className={cn(
-            "h-8 border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-800",
-            compact ? "px-2 text-[11px]" : "text-xs",
-          )}
-          title="Not received — return stock to sender"
-          disabled={statusBusyId === t.id}
-          onClick={(e) => {
-            e.stopPropagation();
-            setCancelMode("reject");
-            setCancelTarget(t);
-          }}
-        >
-          <X className={cn("h-3.5 w-3.5", !compact && "mr-1")} />
-          {!compact ? "Not received" : "No"}
-        </Button>
-      ) : null}
-      {canCancelTransfer(t) ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-8 w-8 p-0 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-          title="Cancel transfer"
-          disabled={statusBusyId === t.id}
-          onClick={(e) => {
-            e.stopPropagation();
-            setCancelMode("cancel");
-            setCancelTarget(t);
-          }}
-        >
-          <X className="h-4 w-4" />
-        </Button>
-      ) : null}
-    </div>
-  );
+        <div className="inline-flex items-center gap-1">
+          <Button
+            size="sm"
+            variant="outline"
+            className={iconBtn}
+            title="View details"
+            onClick={() => openDetail(t)}
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className={iconBtn}
+            title="Print slip"
+            onClick={() => printSlip(t)}
+          >
+            <Printer className="h-3.5 w-3.5" />
+          </Button>
+          {hasMore ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={iconBtn}
+                  title="More actions"
+                  disabled={busy}
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                {showEdit ? (
+                  <DropdownMenuItem
+                    onClick={() => openEditTransfer(t)}
+                    className="gap-2"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-amber-600" />
+                    Edit quantity
+                  </DropdownMenuItem>
+                ) : null}
+                {showEdit && (showReject || showCancel) ? <DropdownMenuSeparator /> : null}
+                {showReject ? (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setCancelMode("reject");
+                      setCancelTarget(t);
+                    }}
+                    className="gap-2 text-rose-700 focus:text-rose-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Not received
+                  </DropdownMenuItem>
+                ) : null}
+                {showCancel ? (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setCancelMode("cancel");
+                      setCancelTarget(t);
+                    }}
+                    className="gap-2 text-rose-700 focus:text-rose-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Cancel transfer
+                  </DropdownMenuItem>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+        </div>
+
+        {showDispatch || showReceive ? (
+          <div className={cn("flex items-center gap-1.5", isCard && "ml-auto")}>
+            {showDispatch ? (
+              <Button
+                size="sm"
+                className="h-8 shrink-0 bg-sky-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-sky-700"
+                disabled={busy}
+                onClick={() => updateStatus(t.id, "DISPATCHED")}
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
+                  <>
+                    <Truck className="mr-1.5 h-3.5 w-3.5" />
+                    Dispatch
+                  </>
+                )}
+              </Button>
+            ) : null}
+            {showReceive ? (
+              <Button
+                size="sm"
+                className="h-8 shrink-0 bg-emerald-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                disabled={busy}
+                onClick={() => updateStatus(t.id, "RECEIVED")}
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
+                  <>
+                    <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
+                    Receive
+                  </>
+                )}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
 
   if (loading && transfers.length === 0 && branches.length === 0) {
     return <PageLoader message="Loading transfers..." />;
@@ -1489,7 +1511,7 @@ export function Transfers() {
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-indigo-200 pt-4">
+          <div className="flex flex-wrap items-center gap-2 border-t border-dashed border-indigo-200 pt-4">
             <span className="mr-1 text-xs font-semibold text-indigo-900/80">Period</span>
             {DATE_PRESETS.map((p) => (
               <button
@@ -1497,7 +1519,7 @@ export function Transfers() {
                 type="button"
                 onClick={() => applyDatePreset(p.id)}
                 className={cn(
-                  "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                  "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
                   activeDatePreset === p.id
                     ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
                     : "border-indigo-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700",
@@ -1511,7 +1533,7 @@ export function Transfers() {
                 <button
                   type="button"
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
                     activeDatePreset === null
                       ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
                       : "border-indigo-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700",
@@ -1723,25 +1745,13 @@ export function Transfers() {
                 <div className="overflow-x-auto">
                   <Table>
                     <TableHeader>
-                      <TableRow className="bg-slate-50 hover:bg-slate-50 [&>th]:h-10 [&>th]:text-[11px] [&>th]:font-semibold [&>th]:uppercase [&>th]:tracking-wider [&>th]:text-slate-500">
-                        <TableHead className="text-xs font-semibold text-gray-600 pl-3">
-                          Date
-                        </TableHead>
-                        <TableHead className="text-xs font-semibold text-gray-600">
-                          Product
-                        </TableHead>
-                        <TableHead className="text-xs font-semibold text-gray-600">
-                          Route
-                        </TableHead>
-                        <TableHead className="text-xs font-semibold text-gray-600 text-right">
-                          Qty
-                        </TableHead>
-                        <TableHead className="text-xs font-semibold text-gray-600">
-                          Status
-                        </TableHead>
-                        <TableHead className="text-xs font-semibold text-gray-600 text-right pr-3">
-                          Actions
-                        </TableHead>
+                      <TableRow className="bg-slate-50/90 hover:bg-slate-50/90 [&>th]:h-11 [&>th]:text-[11px] [&>th]:font-semibold [&>th]:uppercase [&>th]:tracking-wider [&>th]:text-slate-500">
+                        <TableHead className="pl-5 pr-3">Date</TableHead>
+                        <TableHead className="px-3">Product</TableHead>
+                        <TableHead className="px-3">Route</TableHead>
+                        <TableHead className="px-3 text-right">Qty</TableHead>
+                        <TableHead className="px-3">Status</TableHead>
+                        <TableHead className="min-w-[200px] pl-3 pr-5 text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1750,41 +1760,45 @@ export function Transfers() {
                         return (
                           <TableRow
                             key={t.id}
-                            className="cursor-pointer border-slate-100 hover:bg-slate-50/70"
+                            className="cursor-pointer border-slate-100 hover:bg-slate-50/80"
                             onClick={() => openDetail(t)}
                           >
-                            <TableCell className="py-2.5 pl-3 whitespace-nowrap text-sm text-gray-700">
-                              <div>{ts.toLocaleDateString()}</div>
-                              <div className="text-[11px] text-gray-400">
-                                {ts.toLocaleTimeString([], {
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })}
+                            <TableCell className="whitespace-nowrap py-3.5 pl-5 pr-3 text-sm text-slate-700">
+                              <div className="font-medium text-slate-900">
+                                {format(ts, "dd MMM yyyy")}
+                              </div>
+                              <div className="mt-0.5 text-[11px] tabular-nums text-slate-400">
+                                {format(ts, "hh:mm a")}
                               </div>
                             </TableCell>
-                            <TableCell className="py-2.5">
-                              <p className="text-sm font-medium text-gray-900 line-clamp-1">
+                            <TableCell className="max-w-[240px] px-3 py-3.5">
+                              <p className="text-sm font-semibold leading-snug text-slate-900 line-clamp-2">
                                 {t.product?.name || "—"}
                               </p>
-                              <p className="text-[11px] font-mono text-gray-400">
+                              <p className="mt-1 truncate font-mono text-[11px] text-slate-400" title={t.reference_no || t.product?.sku || undefined}>
                                 {t.reference_no || t.product?.sku || "—"}
                               </p>
                             </TableCell>
-                            <TableCell className="py-2.5 text-sm">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">{t.from_branch?.name || "—"}</span>
-                                <ArrowRight className="h-3.5 w-3.5 text-blue-500" />
-                                <span className="rounded-md bg-blue-50 px-2 py-0.5 font-medium text-blue-800">{t.to_branch?.name || "—"}</span>
-                              </span>
+                            <TableCell className="min-w-[180px] px-3 py-3.5">
+                              <div className="flex flex-col gap-1 text-sm">
+                                <span className="truncate text-slate-600" title={t.from_branch?.name || undefined}>
+                                  <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">From</span>
+                                  {t.from_branch?.name || "—"}
+                                </span>
+                                <span className="truncate font-medium text-slate-900" title={t.to_branch?.name || undefined}>
+                                  <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-blue-500">To</span>
+                                  {t.to_branch?.name || "—"}
+                                </span>
+                              </div>
                             </TableCell>
-                            <TableCell className="py-2.5 text-sm text-right tabular-nums font-medium">
+                            <TableCell className="px-3 py-3.5 text-right text-sm font-semibold tabular-nums text-slate-900">
                               {formatQty(Number(t.quantity) || 0)}
                             </TableCell>
-                            <TableCell className="py-2.5">
+                            <TableCell className="px-3 py-3.5">
                               <StatusPill status={t.status} />
                             </TableCell>
-                            <TableCell className="py-2.5 pr-3">
-                              {statusActions(t)}
+                            <TableCell className="py-3.5 pl-3 pr-5">
+                              {statusActions(t, "table")}
                             </TableCell>
                           </TableRow>
                         );
@@ -1793,57 +1807,91 @@ export function Transfers() {
                   </Table>
                 </div>
               ) : (
-                <InventoryCardGrid empty={false} loading={false}>
+                <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">
                   {filteredRows.map((t) => {
                     const ts = new Date(t.transfer_date);
+                    const metaBits = [
+                      t.reason ? { label: "Reason", value: t.reason } : null,
+                      t.carrier_name ? { label: "Carrier", value: t.carrier_name } : null,
+                      t.vehicle_no ? { label: "Vehicle", value: t.vehicle_no } : null,
+                    ].filter(Boolean) as { label: string; value: string }[];
                     return (
-                      <TransactionRecordCard
+                      <article
                         key={t.id}
-                        date={`${ts.toLocaleDateString(undefined, {
-                          day: "2-digit",
-                          month: "short",
-                          year: "numeric",
-                        })} · ${ts.toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}`}
-                        title={t.product?.name || "Transfer"}
-                        subtitle={
-                          t.reference_no
-                            ? `Ref ${t.reference_no}`
-                            : t.product?.sku
-                              ? `SKU ${t.product.sku}`
-                              : undefined
-                        }
-                        amount={formatQty(Number(t.quantity) || 0)}
-                        amountLabel="Qty"
-                        meta={
-                          <span className="inline-flex items-center gap-1.5">
-                            {t.from_branch?.name || "—"}
-                            <ArrowRight className="h-3 w-3" />
-                            {t.to_branch?.name || "—"}
-                          </span>
-                        }
-                        badge={
-                          <span
-                            className={cn(
-                              "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase",
-                              statusTone(t.status),
-                            )}
-                          >
-                            {STATUS_LABEL[t.status] || t.status}
-                          </span>
-                        }
-                        highlights={[
-                          { label: "Reason", value: t.reason || "—" },
-                          { label: "Carrier", value: t.carrier_name || "—" },
-                          { label: "Vehicle", value: t.vehicle_no || "—" },
-                        ]}
-                        actions={statusActions(t, true)}
-                      />
+                        className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-all hover:border-slate-300 hover:shadow-md"
+                        onClick={() => openDetail(t)}
+                      >
+                        <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3.5">
+                          <div className="min-w-0 space-y-2">
+                            <StatusPill status={t.status} />
+                            <p className="text-[11px] tabular-nums text-slate-500">
+                              {format(ts, "dd MMM yyyy · hh:mm a")}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Qty</p>
+                            <p className="mt-0.5 text-xl font-bold tabular-nums text-slate-900">
+                              {formatQty(Number(t.quantity) || 0)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-1 flex-col gap-3.5 px-4 py-4">
+                          <div className="min-w-0">
+                            <h3 className="text-[15px] font-semibold leading-snug text-slate-900 line-clamp-2">
+                              {t.product?.name || "Transfer"}
+                            </h3>
+                            {(t.reference_no || t.product?.sku) ? (
+                              <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-slate-400">
+                                {t.reference_no ? `Ref ${t.reference_no}` : `SKU ${t.product?.sku}`}
+                              </p>
+                            ) : null}
+                          </div>
+
+                          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2.5">
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">From</p>
+                              <p className="mt-0.5 truncate text-xs font-medium text-slate-700" title={t.from_branch?.name || undefined}>
+                                {t.from_branch?.name || "—"}
+                              </p>
+                            </div>
+                            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                            <div className="min-w-0 text-right">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-500">To</p>
+                              <p className="mt-0.5 truncate text-xs font-semibold text-slate-900" title={t.to_branch?.name || undefined}>
+                                {t.to_branch?.name || "—"}
+                              </p>
+                            </div>
+                          </div>
+
+                          {metaBits.length > 0 ? (
+                            <div
+                              className={cn(
+                                "grid gap-3 rounded-xl border border-slate-100 bg-white px-3 py-2.5",
+                                metaBits.length === 1 && "grid-cols-1",
+                                metaBits.length === 2 && "grid-cols-2",
+                                metaBits.length >= 3 && "grid-cols-3",
+                              )}
+                            >
+                              {metaBits.map((m) => (
+                                <div key={m.label} className="min-w-0">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{m.label}</p>
+                                  <p className="mt-1 text-xs font-medium leading-snug text-slate-700 line-clamp-2" title={m.value}>
+                                    {m.value}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          <div className="mt-auto border-t border-slate-100 pt-3">
+                            {statusActions(t, "card")}
+                          </div>
+                        </div>
+                      </article>
                     );
                   })}
-                </InventoryCardGrid>
+                </div>
               )}
             </>
           )}
@@ -1966,7 +2014,7 @@ export function Transfers() {
               ) : null}
 
               <div className="flex flex-wrap gap-2 pt-1">
-                {statusActions(detailRow)}
+                {statusActions(detailRow, "detail")}
               </div>
             </div>
           ) : null}
