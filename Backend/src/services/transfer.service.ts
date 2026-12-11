@@ -422,12 +422,34 @@ export class TransferService {
     search?: string;
     /** List only rows waiting at branchId; chip counts ignore this overlay. */
     incomingOnly?: boolean;
+    sortBy?: string;
+    sortOrder?: 'asc' | 'desc';
   }) {
     const page = Math.max(params.page || 1, 1);
     // Allow larger pages for filtered exports (cap keeps abuse in check).
     const limit = Math.min(Math.max(params.limit || 20, 1), 5000);
     const skip = (page - 1) * limit;
     const incomingOnly = Boolean(params.incomingOnly && params.branchId);
+    const dir = params.sortOrder === 'asc' ? 'asc' : 'desc';
+    const orderBy: Prisma.TransferOrderByWithRelationInput[] = (() => {
+      switch (params.sortBy) {
+        case 'product':
+          return [{ product: { name: dir } }, { transfer_date: 'desc' }];
+        case 'quantity':
+          return [{ quantity: dir }, { transfer_date: 'desc' }];
+        case 'from':
+          return [{ from_branch: { name: dir } }, { transfer_date: 'desc' }];
+        case 'to':
+          return [{ to_branch: { name: dir } }, { transfer_date: 'desc' }];
+        case 'status':
+          return [{ status: dir }, { transfer_date: 'desc' }];
+        case 'reference':
+          return [{ reference_no: dir }, { transfer_date: 'desc' }];
+        case 'date':
+        default:
+          return [{ transfer_date: dir }];
+      }
+    })();
 
     // Base filters for status chip counts (ignore status + incoming-only overlay).
     const where: Prisma.TransferWhereInput = {};
@@ -480,7 +502,7 @@ export class TransferService {
         where: listWhere,
         skip,
         take: limit,
-        orderBy: { transfer_date: 'desc' },
+        orderBy,
         include: {
           product: true,
           from_branch: true,

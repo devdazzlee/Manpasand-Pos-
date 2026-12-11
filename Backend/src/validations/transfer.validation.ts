@@ -65,5 +65,9 @@ export const listTransfersSchema = z.object({
     endDate: z.string().optional(),
     search: z.string().optional(),
     incomingOnly: z.string().optional(),
+    sortBy: z
+      .enum(['date', 'product', 'quantity', 'from', 'to', 'status', 'reference'])
+      .optional(),
+    sortOrder: z.enum(['asc', 'desc']).optional(),
   }),
 });

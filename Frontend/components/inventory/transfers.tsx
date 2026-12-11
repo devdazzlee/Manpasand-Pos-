@@ -51,12 +51,14 @@ import {
   Bell,
   Pencil,
   FileText,
+  ArrowUpNarrowWide,
+  ArrowDownWideNarrow,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar as CalendarComponent } from "@/components/ui/calendar";
-import { format, startOfWeek, subDays } from "date-fns";
+import { format } from "date-fns";
 import apiClient from "@/lib/apiClient";
 import { API_BASE } from "@/config/constants";
 import { toast } from "sonner";
@@ -88,6 +90,51 @@ import {
 
 const PAGE_SIZE = 20;
 
+type DatePreset =
+  | "all"
+  | "today"
+  | "yesterday"
+  | "7d"
+  | "week"
+  | "month"
+  | "last_month"
+  | "year";
+
+type TransferSortBy =
+  | "date"
+  | "product"
+  | "quantity"
+  | "from"
+  | "to"
+  | "status"
+  | "reference";
+
+const DATE_PRESETS: { id: DatePreset; label: string }[] = [
+  { id: "all", label: "All time" },
+  { id: "today", label: "Today" },
+  { id: "yesterday", label: "Yesterday" },
+  { id: "7d", label: "Last 7 days" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "last_month", label: "Last month" },
+  { id: "year", label: "This year" },
+];
+
+const SORT_OPTIONS: {
+  id: TransferSortBy;
+  label: string;
+  defaultDir: "asc" | "desc";
+  dirLabels: { asc: string; desc: string };
+}[] = [
+  { id: "date", label: "Date", defaultDir: "desc", dirLabels: { asc: "Oldest", desc: "Newest" } },
+  { id: "product", label: "Product", defaultDir: "asc", dirLabels: { asc: "A–Z", desc: "Z–A" } },
+  { id: "quantity", label: "Quantity", defaultDir: "desc", dirLabels: { asc: "Low→High", desc: "High→Low" } },
+  { id: "from", label: "From branch", defaultDir: "asc", dirLabels: { asc: "A–Z", desc: "Z–A" } },
+  { id: "to", label: "To branch", defaultDir: "asc", dirLabels: { asc: "A–Z", desc: "Z–A" } },
+  { id: "status", label: "Status", defaultDir: "asc", dirLabels: { asc: "A–Z", desc: "Z–A" } },
+  { id: "reference", label: "Reference", defaultDir: "desc", dirLabels: { asc: "A–Z", desc: "Z–A" } },
+];
+
 function startOfLocalDay(d: Date) {
   const x = new Date(d);
   x.setHours(0, 0, 0, 0);
@@ -106,6 +153,39 @@ function toDateParam(d: Date) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function sameDay(a: Date, b: Date) {
+  return toDateParam(a) === toDateParam(b);
+}
+
+/** [from, to] calendar days; null = no date filter. */
+function datePresetRange(preset: DatePreset): [Date, Date] | null {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysAgo = (n: number) =>
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
+  switch (preset) {
+    case "today":
+      return [today, today];
+    case "yesterday":
+      return [daysAgo(1), daysAgo(1)];
+    case "7d":
+      return [daysAgo(6), today];
+    case "week":
+      return [daysAgo((today.getDay() + 6) % 7), today];
+    case "month":
+      return [new Date(today.getFullYear(), today.getMonth(), 1), today];
+    case "last_month":
+      return [
+        new Date(today.getFullYear(), today.getMonth() - 1, 1),
+        new Date(today.getFullYear(), today.getMonth(), 0),
+      ];
+    case "year":
+      return [new Date(today.getFullYear(), 0, 1), today];
+    default:
+      return null;
+  }
 }
 
 /**
@@ -283,6 +363,8 @@ export function Transfers() {
   const [toReceiveMode, setToReceiveMode] = useState(false);
   const [filterStart, setFilterStart] = useState<Date | undefined>();
   const [filterEnd, setFilterEnd] = useState<Date | undefined>();
+  const [sortBy, setSortBy] = useState<TransferSortBy>("date");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [exportOpen, setExportOpen] = useState(false);
 
@@ -311,6 +393,8 @@ export function Transfers() {
       // YYYY-MM-DD avoids browser TZ shifting the calendar day over ISO midnight.
       if (start) params.startDate = toDateParam(start);
       if (end) params.endDate = toDateParam(end);
+      params.sortBy = sortBy;
+      params.sortOrder = sortDir;
       if (toReceiveMode && myBranchId) {
         // List only: destination + in transit. Chip counts stay on base filters.
         params.incomingOnly = "1";
@@ -339,6 +423,8 @@ export function Transfers() {
       filterStatus,
       filterStart,
       filterEnd,
+      sortBy,
+      sortDir,
       toReceiveMode,
       myBranchId,
       companyOps,
@@ -433,7 +519,8 @@ export function Transfers() {
     (filterTo !== "all" && !toReceiveMode ? 1 : 0) +
     (filterStatus !== "all" && !toReceiveMode ? 1 : 0) +
     (toReceiveMode ? 1 : 0) +
-    (filterStart || filterEnd ? 1 : 0);
+    (filterStart || filterEnd ? 1 : 0) +
+    (sortBy !== "date" || sortDir !== "desc" ? 1 : 0);
 
   const hasActiveFilters =
     searchQuery.trim() !== "" ||
@@ -442,7 +529,9 @@ export function Transfers() {
     (filterStatus !== "all" && !toReceiveMode) ||
     toReceiveMode ||
     !!filterStart ||
-    !!filterEnd;
+    !!filterEnd ||
+    sortBy !== "date" ||
+    sortDir !== "desc";
 
   const clearFilters = () => {
     setSearchQuery("");
@@ -452,8 +541,33 @@ export function Transfers() {
     setToReceiveMode(false);
     setFilterStart(undefined);
     setFilterEnd(undefined);
+    setSortBy("date");
+    setSortDir("desc");
     setPage(1);
   };
+
+  const applyDatePreset = (preset: DatePreset) => {
+    const range = datePresetRange(preset);
+    if (!range) {
+      setFilterStart(undefined);
+      setFilterEnd(undefined);
+    } else {
+      setFilterStart(startOfLocalDay(range[0]));
+      setFilterEnd(endOfLocalDay(range[1]));
+    }
+    setPage(1);
+  };
+
+  const activeDatePreset: DatePreset | null = (() => {
+    if (!filterStart && !filterEnd) return "all";
+    if (!filterStart || !filterEnd) return null;
+    for (const p of DATE_PRESETS) {
+      if (p.id === "all") continue;
+      const r = datePresetRange(p.id);
+      if (r && sameDay(r[0], filterStart) && sameDay(r[1], filterEnd)) return p.id;
+    }
+    return null;
+  })();
 
   const detailsReady = Boolean(
     form.fromBranchId &&
@@ -722,26 +836,6 @@ export function Transfers() {
     `);
     w.document.close();
     w.print();
-  };
-
-  const applyDatePreset = (preset: "today" | "yesterday" | "week" | "clear") => {
-    const now = new Date();
-    if (preset === "clear") {
-      setFilterStart(undefined);
-      setFilterEnd(undefined);
-    } else if (preset === "today") {
-      setFilterStart(startOfLocalDay(now));
-      setFilterEnd(endOfLocalDay(now));
-    } else if (preset === "yesterday") {
-      const y = subDays(now, 1);
-      setFilterStart(startOfLocalDay(y));
-      setFilterEnd(endOfLocalDay(y));
-    } else {
-      const s = startOfWeek(now, { weekStartsOn: 1 });
-      setFilterStart(startOfLocalDay(s));
-      setFilterEnd(endOfLocalDay(now));
-    }
-    setPage(1);
   };
 
   const arrivalDate = form.estimatedArrival
@@ -1396,53 +1490,56 @@ export function Transfers() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-indigo-200 pt-4">
-            <span className="mr-1 text-xs font-semibold text-indigo-900/80">Date</span>
-            {(
-              [
-                { id: "today", label: "Today" },
-                { id: "yesterday", label: "Yesterday" },
-                { id: "week", label: "This week" },
-                { id: "clear", label: "Any date" },
-              ] as const
-            ).map((p) => {
-              const now = new Date();
-              const active =
-                p.id === "clear"
-                  ? !filterStart && !filterEnd
-                  : p.id === "today"
-                    ? !!filterStart &&
-                      !!filterEnd &&
-                      toDateParam(filterStart) === toDateParam(now) &&
-                      toDateParam(filterEnd) === toDateParam(now)
-                    : p.id === "yesterday"
-                      ? !!filterStart &&
-                        !!filterEnd &&
-                        toDateParam(filterStart) === toDateParam(subDays(now, 1)) &&
-                        toDateParam(filterEnd) === toDateParam(subDays(now, 1))
-                      : !!filterStart &&
-                        !!filterEnd &&
-                        toDateParam(filterStart) ===
-                          toDateParam(startOfWeek(now, { weekStartsOn: 1 })) &&
-                        toDateParam(filterEnd) === toDateParam(now);
-              return (
+            <span className="mr-1 text-xs font-semibold text-indigo-900/80">Period</span>
+            {DATE_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyDatePreset(p.id)}
+                className={cn(
+                  "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                  activeDatePreset === p.id
+                    ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
+                    : "border-indigo-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700",
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+            <Popover>
+              <PopoverTrigger asChild>
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => applyDatePreset(p.id)}
                   className={cn(
-                    "inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-                    active
+                    "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    activeDatePreset === null
                       ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
                       : "border-indigo-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700",
                   )}
                 >
-                  {p.label}
+                  <CalendarIcon className="h-3 w-3" />
+                  {activeDatePreset === null && (filterStart || filterEnd)
+                    ? `${filterStart ? format(filterStart, "dd MMM yy") : "…"} – ${filterEnd ? format(filterEnd, "dd MMM yy") : "…"}`
+                    : "Custom"}
                 </button>
-              );
-            })}
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-0" align="start">
+                <CalendarComponent
+                  mode="range"
+                  numberOfMonths={2}
+                  defaultMonth={filterStart}
+                  selected={{ from: filterStart, to: filterEnd }}
+                  onSelect={(r) => {
+                    setFilterStart(r?.from);
+                    setFilterEnd(r?.to ?? r?.from);
+                    setPage(1);
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
           </div>
 
-          <div className="grid grid-cols-1 gap-x-3 gap-y-4 border-t border-dashed border-indigo-200 pt-4 md:grid-cols-2 xl:grid-cols-5">
+          <div className="grid grid-cols-1 gap-x-3 gap-y-4 border-t border-dashed border-indigo-200 pt-4 md:grid-cols-2 xl:grid-cols-3">
             <div className="space-y-1.5 md:col-span-2 xl:col-span-1">
               <Label className="text-xs font-semibold text-indigo-900/80">Search</Label>
               <div className="relative">
@@ -1501,53 +1598,6 @@ export function Transfers() {
                 </SelectContent>
               </Select>
             </div>
-            {(
-              [
-                { label: "From date", value: filterStart, set: setFilterStart },
-                { label: "To date", value: filterEnd, set: setFilterEnd },
-              ] as const
-            ).map((f) => (
-              <div key={f.label} className="space-y-1.5">
-                <Label className="text-xs font-semibold text-indigo-900/80">{f.label}</Label>
-                <div className="flex gap-1.5">
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="h-10 flex-1 justify-start border-indigo-200/80 bg-white text-left text-sm font-normal shadow-sm">
-                        <CalendarIcon className="mr-2 h-4 w-4 text-slate-500" />
-                        {f.value ? format(f.value, "dd MMM yyyy") : <span className="text-slate-400">Any date</span>}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0" align="start">
-                      <CalendarComponent
-                        mode="single"
-                        selected={f.value}
-                        onSelect={(d) => {
-                          f.set(d ?? undefined);
-                          setPage(1);
-                        }}
-                        initialFocus
-                      />
-                      {f.value ? (
-                        <div className="border-t p-2">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 w-full text-xs text-slate-600"
-                            onClick={() => {
-                              f.set(undefined);
-                              setPage(1);
-                            }}
-                          >
-                            Clear date
-                          </Button>
-                        </div>
-                      ) : null}
-                    </PopoverContent>
-                  </Popover>
-                </div>
-              </div>
-            ))}
           </div>
         </div>
       </div>
@@ -1565,29 +1615,70 @@ export function Transfers() {
               </p>
             </div>
           </div>
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm">
-            {(
-              [
-                { id: "table", label: "Table", icon: List },
-                { id: "grid", label: "Grid", icon: LayoutGrid },
-              ] as const
-            ).map((opt) => {
-              const Icon = opt.icon;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setViewMode(opt.id)}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                    viewMode === opt.id ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50",
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {opt.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white shadow-sm">
+              <Select
+                value={sortBy}
+                onValueChange={(v) => {
+                  const next = v as TransferSortBy;
+                  setSortBy(next);
+                  setSortDir(SORT_OPTIONS.find((o) => o.id === next)?.defaultDir ?? "desc");
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-9 w-[150px] border-0 text-xs text-black shadow-none focus:ring-0">
+                  <span className="mr-1 text-slate-400">Sort:</span>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {SORT_OPTIONS.map((o) => (
+                    <SelectItem key={o.id} value={o.id} className="text-sm">
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <button
+                type="button"
+                title="Switch ascending / descending"
+                onClick={() => {
+                  setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+                  setPage(1);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 border-l border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                {sortDir === "asc" ? (
+                  <ArrowUpNarrowWide className="h-3.5 w-3.5" />
+                ) : (
+                  <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+                )}
+                {SORT_OPTIONS.find((o) => o.id === sortBy)?.dirLabels[sortDir]}
+              </button>
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm">
+              {(
+                [
+                  { id: "table", label: "Table", icon: List },
+                  { id: "grid", label: "Grid", icon: LayoutGrid },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setViewMode(opt.id)}
+                    className={cn(
+                      "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+                      viewMode === opt.id ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50",
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
         <CardContent className="p-0 relative">

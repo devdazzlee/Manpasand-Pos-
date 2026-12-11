@@ -106,6 +106,8 @@ export const listTransfers = asyncHandler(async (req: Request, res: Response) =>
     endDate,
     search: query.search ? String(query.search) : undefined,
     incomingOnly,
+    sortBy: query.sortBy ? String(query.sortBy) : undefined,
+    sortOrder: query.sortOrder === 'asc' || query.sortOrder === 'desc' ? query.sortOrder : undefined,
   });
   new ApiResponse(result.data, 'Transfers retrieved', 200, true, result.meta).send(res);
 });
