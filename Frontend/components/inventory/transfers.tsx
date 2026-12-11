@@ -50,12 +50,13 @@ import {
   Inbox,
   Bell,
   Pencil,
+  FileText,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar as CalendarComponent } from "@/components/ui/calendar";
-import { format } from "date-fns";
+import { format, startOfWeek, subDays } from "date-fns";
 import apiClient from "@/lib/apiClient";
 import { API_BASE } from "@/config/constants";
 import { toast } from "sonner";
@@ -64,14 +65,9 @@ import { PageLoader } from "@/components/ui/page-loader";
 import { InventoryCardGrid } from "@/components/inventory/stock-ops/inventory-card-grid";
 import { TransactionRecordCard } from "@/components/inventory/stock-ops/transaction-record-card";
 import { InventoryKpiGrid } from "@/components/inventory/stock-ops/inventory-kpi-grid";
-import { StockOpsActions } from "@/components/inventory/stock-ops/stock-ops-actions";
-import {
-  downloadExcel,
-  downloadBrandedPdf,
-  formatQty,
-  yieldForUi,
-} from "@/components/inventory/stock-ops/export-utils";
+import { formatQty } from "@/components/inventory/stock-ops/export-utils";
 import { useLogoDataUri } from "@/hooks/use-logo-data-uri";
+import { TransferExportDialog } from "@/components/inventory/transfer-export-dialog";
 import { useScrollToTopOnPageChange } from "@/hooks/use-scroll-to-top-on-page-change";
 import {
   StockProductPicker,
@@ -91,7 +87,6 @@ import {
 } from "@/lib/incoming-transfers";
 
 const PAGE_SIZE = 20;
-const EXPORT_PAGE_SIZE = 5000;
 
 function startOfLocalDay(d: Date) {
   const x = new Date(d);
@@ -103,6 +98,14 @@ function endOfLocalDay(d: Date) {
   const x = new Date(d);
   x.setHours(23, 59, 59, 999);
   return x;
+}
+
+/** Calendar day as YYYY-MM-DD — backend parses as Asia/Karachi day bounds. */
+function toDateParam(d: Date) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 /**
@@ -281,7 +284,7 @@ export function Transfers() {
   const [filterStart, setFilterStart] = useState<Date | undefined>();
   const [filterEnd, setFilterEnd] = useState<Date | undefined>();
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
-  const [exporting, setExporting] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
@@ -305,8 +308,9 @@ export function Transfers() {
       if (debouncedSearch) params.search = debouncedSearch;
       if (filterFrom !== "all") params.fromBranchId = filterFrom;
       const { start, end } = resolveTransferDateBounds(filterStart, filterEnd);
-      if (start) params.startDate = start.toISOString();
-      if (end) params.endDate = end.toISOString();
+      // YYYY-MM-DD avoids browser TZ shifting the calendar day over ISO midnight.
+      if (start) params.startDate = toDateParam(start);
+      if (end) params.endDate = toDateParam(end);
       if (toReceiveMode && myBranchId) {
         // List only: destination + in transit. Chip counts stay on base filters.
         params.incomingOnly = "1";
@@ -314,6 +318,17 @@ export function Transfers() {
       } else {
         if (filterTo !== "all") params.toBranchId = filterTo;
         if (filterStatus !== "all") params.status = filterStatus;
+        if (companyOps) {
+          // Header branch scope must not fight From/To filters.
+          // Empty branchId opts out of apiClient auto-injection.
+          if (filterFrom === "all" && filterTo === "all" && scopeBranchId) {
+            params.branchId = scopeBranchId;
+          } else {
+            params.branchId = "";
+          }
+        } else if (myBranchId) {
+          params.branchId = myBranchId;
+        }
       }
       return params;
     },
@@ -326,6 +341,8 @@ export function Transfers() {
       filterEnd,
       toReceiveMode,
       myBranchId,
+      companyOps,
+      scopeBranchId,
     ],
   );
 
@@ -353,13 +370,6 @@ export function Transfers() {
     },
     [page, pageSize, buildTransferListParams],
   );
-
-  /** All rows matching current filters (for Excel/PDF — not just the open page). */
-  const fetchFilteredTransfersForExport = useCallback(async () => {
-    const params = buildTransferListParams(1, EXPORT_PAGE_SIZE);
-    const res = await apiClient.get(`${API_BASE}/transfers`, { params });
-    return (res.data?.data || []) as TransferRow[];
-  }, [buildTransferListParams]);
 
   const fetchStockLevels = useCallback(async () => {
     try {
@@ -714,99 +724,24 @@ export function Transfers() {
     w.print();
   };
 
-  const exportExcel = async () => {
-    setExporting(true);
-    await yieldForUi();
-    try {
-      const rows = await fetchFilteredTransfersForExport();
-      if (rows.length === 0) {
-        toast.error("Nothing to export for the current filters");
-        return;
-      }
-      downloadExcel(
-        `transfers-${Date.now()}.xlsx`,
-        "Transfers",
-        [
-          "Date",
-          "Reference",
-          "Product",
-          "SKU",
-          "From",
-          "To",
-          "Qty",
-          "Status",
-          "Reason",
-          "Carrier",
-          "Vehicle",
-        ],
-        rows.map((t) => [
-          t.transfer_date ? new Date(t.transfer_date).toLocaleString() : "",
-          t.reference_no || "",
-          t.product?.name || "",
-          t.product?.sku || "",
-          t.from_branch?.name || "",
-          t.to_branch?.name || "",
-          Number(t.quantity) || 0,
-          t.status || "",
-          t.reason || "",
-          t.carrier_name || "",
-          t.vehicle_no || "",
-        ]),
-      );
-      toast.success(`Excel downloaded (${rows.length} row${rows.length === 1 ? "" : "s"})`);
-    } catch (e: any) {
-      toast.error(e?.response?.data?.message || "Failed to export Excel");
-    } finally {
-      setExporting(false);
+  const applyDatePreset = (preset: "today" | "yesterday" | "week" | "clear") => {
+    const now = new Date();
+    if (preset === "clear") {
+      setFilterStart(undefined);
+      setFilterEnd(undefined);
+    } else if (preset === "today") {
+      setFilterStart(startOfLocalDay(now));
+      setFilterEnd(endOfLocalDay(now));
+    } else if (preset === "yesterday") {
+      const y = subDays(now, 1);
+      setFilterStart(startOfLocalDay(y));
+      setFilterEnd(endOfLocalDay(y));
+    } else {
+      const s = startOfWeek(now, { weekStartsOn: 1 });
+      setFilterStart(startOfLocalDay(s));
+      setFilterEnd(endOfLocalDay(now));
     }
-  };
-
-  const exportPdf = async () => {
-    setExporting(true);
-    await yieldForUi();
-    try {
-      const rows = await fetchFilteredTransfersForExport();
-      if (rows.length === 0) {
-        toast.error("Nothing to export for the current filters");
-        return;
-      }
-      const pending = rows.filter((t) => t.status === "PENDING").length;
-      const dispatched = rows.filter((t) => t.status === "DISPATCHED").length;
-      await downloadBrandedPdf({
-        filename: `transfers-${Date.now()}.pdf`,
-        title: "Stock Transfers",
-        subtitle: "Inter-branch inventory movements (current filters)",
-        logoDataUri,
-        summary: [
-          { label: "Records", value: rows.length.toLocaleString() },
-          { label: "Pending", value: String(pending) },
-          { label: "In transit", value: String(dispatched) },
-        ],
-        columns: [
-          { header: "Date", width: 1.1 },
-          { header: "Product", width: 2 },
-          { header: "From", width: 1.3 },
-          { header: "To", width: 1.3 },
-          { header: "Qty", align: "right", width: 0.7 },
-          { header: "Status", width: 1.1 },
-        ],
-        rows: rows.map((t) => [
-          t.transfer_date
-            ? new Date(t.transfer_date).toLocaleDateString()
-            : "",
-          t.product?.name || "",
-          t.from_branch?.name || "",
-          t.to_branch?.name || "",
-          formatQty(Number(t.quantity) || 0),
-          t.status || "",
-        ]),
-      });
-      toast.success(`PDF downloaded (${rows.length} row${rows.length === 1 ? "" : "s"})`);
-    } catch (e: any) {
-      toast.error(e?.response?.data?.message || "Failed to export PDF");
-    } finally {
-      setExporting(false);
-    }
+    setPage(1);
   };
 
   const arrivalDate = form.estimatedArrival
@@ -962,18 +897,37 @@ export function Transfers() {
           >
             <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
           </Button>
-          <StockOpsActions
-            onExportExcel={exportExcel}
-            onExportPdf={exportPdf}
-            disabled={loading || (filteredRows.length === 0 && total === 0)}
-            exporting={exporting}
+          <Button
+            variant="outline"
+            className="h-9 bg-white shadow-sm"
+            onClick={() => setExportOpen(true)}
+          >
+            <FileText className="mr-2 h-4 w-4 text-slate-600" />
+            Export PDF / Excel
+          </Button>
+          <TransferExportDialog
+            open={exportOpen}
+            onOpenChange={setExportOpen}
+            branches={branches}
+            initial={{
+              fromBranchId: filterFrom,
+              toBranchId: filterTo,
+              status: toReceiveMode ? "DISPATCHED" : filterStatus,
+              start: filterStart,
+              end: filterEnd,
+              search: debouncedSearch,
+            }}
+            logoDataUri={logoDataUri}
           />
           {!readOnly && (
-<Button className="h-9 bg-blue-600 text-white shadow-sm hover:bg-blue-700" onClick={() => setDialogOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            New transfer
-          </Button>
-)}
+            <Button
+              className="h-9 bg-blue-600 text-white shadow-sm hover:bg-blue-700"
+              onClick={() => setDialogOpen(true)}
+            >
+              <Plus className="mr-2 h-4 w-4" />
+              New transfer
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1436,6 +1390,53 @@ export function Transfers() {
                   >
                     {chip.count}
                   </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-indigo-200 pt-4">
+            <span className="mr-1 text-xs font-semibold text-indigo-900/80">Date</span>
+            {(
+              [
+                { id: "today", label: "Today" },
+                { id: "yesterday", label: "Yesterday" },
+                { id: "week", label: "This week" },
+                { id: "clear", label: "Any date" },
+              ] as const
+            ).map((p) => {
+              const now = new Date();
+              const active =
+                p.id === "clear"
+                  ? !filterStart && !filterEnd
+                  : p.id === "today"
+                    ? !!filterStart &&
+                      !!filterEnd &&
+                      toDateParam(filterStart) === toDateParam(now) &&
+                      toDateParam(filterEnd) === toDateParam(now)
+                    : p.id === "yesterday"
+                      ? !!filterStart &&
+                        !!filterEnd &&
+                        toDateParam(filterStart) === toDateParam(subDays(now, 1)) &&
+                        toDateParam(filterEnd) === toDateParam(subDays(now, 1))
+                      : !!filterStart &&
+                        !!filterEnd &&
+                        toDateParam(filterStart) ===
+                          toDateParam(startOfWeek(now, { weekStartsOn: 1 })) &&
+                        toDateParam(filterEnd) === toDateParam(now);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyDatePreset(p.id)}
+                  className={cn(
+                    "inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    active
+                      ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
+                      : "border-indigo-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700",
+                  )}
+                >
+                  {p.label}
                 </button>
               );
             })}
