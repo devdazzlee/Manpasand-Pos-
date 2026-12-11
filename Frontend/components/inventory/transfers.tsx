@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { getInventoryReadOnly } from "@/lib/role-utils";
+import { getCompanyInventoryOps, getInventoryReadOnly } from "@/lib/role-utils";
 import { getSession } from "@/lib/session";
 import { useBranchScope } from "@/lib/branch-scope";
 import { Button } from "@/components/ui/button";
@@ -91,6 +91,44 @@ import {
 } from "@/lib/incoming-transfers";
 
 const PAGE_SIZE = 20;
+const EXPORT_PAGE_SIZE = 5000;
+
+function startOfLocalDay(d: Date) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+
+function endOfLocalDay(d: Date) {
+  const x = new Date(d);
+  x.setHours(23, 59, 59, 999);
+  return x;
+}
+
+/**
+ * Inclusive local-calendar bounds for the transfers date filter.
+ * One side only → that single day (usual POS expectation).
+ * Both sides → from start-of-from through end-of-to (swapped if reversed).
+ */
+function resolveTransferDateBounds(
+  from?: Date,
+  to?: Date,
+): { start?: Date; end?: Date } {
+  if (!from && !to) return {};
+  if (from && !to) {
+    return { start: startOfLocalDay(from), end: endOfLocalDay(from) };
+  }
+  if (!from && to) {
+    return { start: startOfLocalDay(to), end: endOfLocalDay(to) };
+  }
+  let start = startOfLocalDay(from!);
+  let end = endOfLocalDay(to!);
+  if (start.getTime() > end.getTime()) {
+    start = startOfLocalDay(to!);
+    end = endOfLocalDay(from!);
+  }
+  return { start, end };
+}
 
 const TRANSFER_REASONS = [
   "Stock Replenishment",
@@ -190,6 +228,7 @@ export function Transfers() {
   // Branch accounts: inventory is mostly view-only, but destination can Receive
   // and sender can Cancel their own transfers (server-enforced).
   const readOnly = getInventoryReadOnly();
+  const companyOps = getCompanyInventoryOps();
   const logoDataUri = useLogoDataUri();
   const session = getSession();
   const { branchId: scopeBranchId } = useBranchScope();
@@ -257,30 +296,44 @@ export function Transfers() {
   const [detailRow, setDetailRow] = useState<TransferRow | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  const buildTransferListParams = useCallback(
+    (pg: number, limit: number) => {
+      const params: Record<string, string | number | boolean> = {
+        page: pg,
+        limit,
+      };
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (filterFrom !== "all") params.fromBranchId = filterFrom;
+      const { start, end } = resolveTransferDateBounds(filterStart, filterEnd);
+      if (start) params.startDate = start.toISOString();
+      if (end) params.endDate = end.toISOString();
+      if (toReceiveMode && myBranchId) {
+        // List only: destination + in transit. Chip counts stay on base filters.
+        params.incomingOnly = "1";
+        params.branchId = myBranchId;
+      } else {
+        if (filterTo !== "all") params.toBranchId = filterTo;
+        if (filterStatus !== "all") params.status = filterStatus;
+      }
+      return params;
+    },
+    [
+      debouncedSearch,
+      filterFrom,
+      filterTo,
+      filterStatus,
+      filterStart,
+      filterEnd,
+      toReceiveMode,
+      myBranchId,
+    ],
+  );
+
   const fetchTransfers = useCallback(
     async (pg = page) => {
       setLoading(true);
       try {
-        const params: Record<string, string | number | boolean> = {
-          page: pg,
-          limit: pageSize,
-        };
-        if (debouncedSearch) params.search = debouncedSearch;
-        if (filterFrom !== "all") params.fromBranchId = filterFrom;
-        if (filterStart) params.startDate = filterStart.toISOString();
-        if (filterEnd) {
-          const e = new Date(filterEnd);
-          e.setHours(23, 59, 59, 999);
-          params.endDate = e.toISOString();
-        }
-        if (toReceiveMode && myBranchId) {
-          // List only: destination + in transit. Chip counts stay on base filters.
-          params.incomingOnly = "1";
-          params.branchId = myBranchId;
-        } else {
-          if (filterTo !== "all") params.toBranchId = filterTo;
-          if (filterStatus !== "all") params.status = filterStatus;
-        }
+        const params = buildTransferListParams(pg, pageSize);
         const res = await apiClient.get(`${API_BASE}/transfers`, { params });
         setTransfers(res.data?.data || []);
         setTotal(res.data?.meta?.total ?? res.data?.data?.length ?? 0);
@@ -298,19 +351,15 @@ export function Transfers() {
         setLoading(false);
       }
     },
-    [
-      page,
-      pageSize,
-      debouncedSearch,
-      filterFrom,
-      filterTo,
-      filterStatus,
-      filterStart,
-      filterEnd,
-      toReceiveMode,
-      myBranchId,
-    ],
+    [page, pageSize, buildTransferListParams],
   );
+
+  /** All rows matching current filters (for Excel/PDF — not just the open page). */
+  const fetchFilteredTransfersForExport = useCallback(async () => {
+    const params = buildTransferListParams(1, EXPORT_PAGE_SIZE);
+    const res = await apiClient.get(`${API_BASE}/transfers`, { params });
+    return (res.data?.data || []) as TransferRow[];
+  }, [buildTransferListParams]);
 
   const fetchStockLevels = useCallback(async () => {
     try {
@@ -470,31 +519,34 @@ export function Transfers() {
     }
   };
 
-  // Receive / Not received — destination only (session branch or header scope).
+  // Receive / Not received — destination, or admin / warehouse (any branch).
   const canReceiveTransfer = (t: TransferRow) => {
     if (t.status !== "DISPATCHED" && t.status !== "PENDING") return false;
+    if (companyOps && !readOnly) return true;
     return Boolean(myBranchId && transferToBranchId(t) === myBranchId);
   };
 
   const canRejectTransfer = (t: TransferRow) => canReceiveTransfer(t);
 
-  // Cancel only at the source. Unrelated branches see neither.
-  // Company-wide admin (no branch selected) may still cancel.
+  // Cancel at source; company-wide ops may cancel any in-transit transfer.
   const canCancelTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
+    if (companyOps && !readOnly) return true;
     if (myBranchId) return transferFromBranchId(t) === myBranchId;
     return !readOnly;
   };
 
   const canDispatchTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING") return false;
+    if (companyOps && !readOnly) return true;
     if (myBranchId) return transferFromBranchId(t) === myBranchId;
     return !readOnly;
   };
 
-  // Edit qty while in transit — sender or destination (or company-wide admin).
+  // Edit qty while in transit — sender, destination, or admin / warehouse.
   const canEditTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
+    if (companyOps && !readOnly) return true;
     if (myBranchId) {
       return (
         transferFromBranchId(t) === myBranchId ||
@@ -568,7 +620,8 @@ export function Transfers() {
     if (status === "RECEIVED") {
       if (!row || !canReceiveTransfer(row)) return;
     } else if (status === "CANCELLED") {
-      if (!row || !canCancelTransfer(row)) return;
+      // Sender cancel or destination / admin "Not received"
+      if (!row || !(canCancelTransfer(row) || canRejectTransfer(row))) return;
     } else if (readOnly) {
       return;
     }
@@ -662,13 +715,14 @@ export function Transfers() {
   };
 
   const exportExcel = async () => {
-    if (filteredRows.length === 0) {
-      toast.error("Nothing to export");
-      return;
-    }
     setExporting(true);
     await yieldForUi();
     try {
+      const rows = await fetchFilteredTransfersForExport();
+      if (rows.length === 0) {
+        toast.error("Nothing to export for the current filters");
+        return;
+      }
       downloadExcel(
         `transfers-${Date.now()}.xlsx`,
         "Transfers",
@@ -685,7 +739,7 @@ export function Transfers() {
           "Carrier",
           "Vehicle",
         ],
-        filteredRows.map((t) => [
+        rows.map((t) => [
           t.transfer_date ? new Date(t.transfer_date).toLocaleString() : "",
           t.reference_no || "",
           t.product?.name || "",
@@ -699,31 +753,34 @@ export function Transfers() {
           t.vehicle_no || "",
         ]),
       );
-      toast.success("Excel downloaded");
-    } catch {
-      toast.error("Failed to export Excel");
+      toast.success(`Excel downloaded (${rows.length} row${rows.length === 1 ? "" : "s"})`);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "Failed to export Excel");
     } finally {
       setExporting(false);
     }
   };
 
   const exportPdf = async () => {
-    if (filteredRows.length === 0) {
-      toast.error("Nothing to export");
-      return;
-    }
     setExporting(true);
     await yieldForUi();
     try {
+      const rows = await fetchFilteredTransfersForExport();
+      if (rows.length === 0) {
+        toast.error("Nothing to export for the current filters");
+        return;
+      }
+      const pending = rows.filter((t) => t.status === "PENDING").length;
+      const dispatched = rows.filter((t) => t.status === "DISPATCHED").length;
       await downloadBrandedPdf({
         filename: `transfers-${Date.now()}.pdf`,
         title: "Stock Transfers",
-        subtitle: "Inter-branch inventory movements",
+        subtitle: "Inter-branch inventory movements (current filters)",
         logoDataUri,
         summary: [
-          { label: "Records", value: filteredRows.length.toLocaleString() },
-          { label: "Pending", value: String(stats.pending) },
-          { label: "In transit", value: String(stats.dispatched) },
+          { label: "Records", value: rows.length.toLocaleString() },
+          { label: "Pending", value: String(pending) },
+          { label: "In transit", value: String(dispatched) },
         ],
         columns: [
           { header: "Date", width: 1.1 },
@@ -733,7 +790,7 @@ export function Transfers() {
           { header: "Qty", align: "right", width: 0.7 },
           { header: "Status", width: 1.1 },
         ],
-        rows: filteredRows.map((t) => [
+        rows: rows.map((t) => [
           t.transfer_date
             ? new Date(t.transfer_date).toLocaleDateString()
             : "",
@@ -744,9 +801,9 @@ export function Transfers() {
           t.status || "",
         ]),
       });
-      toast.success("PDF downloaded");
-    } catch {
-      toast.error("Failed to export PDF");
+      toast.success(`PDF downloaded (${rows.length} row${rows.length === 1 ? "" : "s"})`);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "Failed to export PDF");
     } finally {
       setExporting(false);
     }
@@ -908,7 +965,7 @@ export function Transfers() {
           <StockOpsActions
             onExportExcel={exportExcel}
             onExportPdf={exportPdf}
-            disabled={loading || filteredRows.length === 0}
+            disabled={loading || (filteredRows.length === 0 && total === 0)}
             exporting={exporting}
           />
           {!readOnly && (
@@ -1451,24 +1508,43 @@ export function Transfers() {
             ).map((f) => (
               <div key={f.label} className="space-y-1.5">
                 <Label className="text-xs font-semibold text-indigo-900/80">{f.label}</Label>
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button variant="outline" className="h-10 w-full justify-start border-indigo-200/80 bg-white text-left text-sm font-normal shadow-sm">
-                      <CalendarIcon className="mr-2 h-4 w-4 text-slate-500" />
-                      {f.value ? format(f.value, "dd MMM yyyy") : <span className="text-slate-400">Any date</span>}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0" align="start">
-                    <CalendarComponent
-                      mode="single"
-                      selected={f.value}
-                      onSelect={(d) => {
-                        f.set(d);
-                        setPage(1);
-                      }}
-                    />
-                  </PopoverContent>
-                </Popover>
+                <div className="flex gap-1.5">
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button variant="outline" className="h-10 flex-1 justify-start border-indigo-200/80 bg-white text-left text-sm font-normal shadow-sm">
+                        <CalendarIcon className="mr-2 h-4 w-4 text-slate-500" />
+                        {f.value ? format(f.value, "dd MMM yyyy") : <span className="text-slate-400">Any date</span>}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0" align="start">
+                      <CalendarComponent
+                        mode="single"
+                        selected={f.value}
+                        onSelect={(d) => {
+                          f.set(d ?? undefined);
+                          setPage(1);
+                        }}
+                        initialFocus
+                      />
+                      {f.value ? (
+                        <div className="border-t p-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 w-full text-xs text-slate-600"
+                            onClick={() => {
+                              f.set(undefined);
+                              setPage(1);
+                            }}
+                          >
+                            Clear date
+                          </Button>
+                        </div>
+                      ) : null}
+                    </PopoverContent>
+                  </Popover>
+                </div>
               </div>
             ))}
           </div>

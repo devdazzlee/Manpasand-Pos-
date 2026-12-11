@@ -216,7 +216,8 @@ export class TransferService {
         );
       }
 
-      // Sender or destination (or company-wide admin) may correct qty while in transit.
+      // Sender or destination may correct qty while in transit.
+      // Company-wide roles (admin / warehouse / purchase) may edit any transfer.
       if (!opts?.isAdmin) {
         const onRoute =
           opts?.actorBranchId &&
@@ -228,15 +229,6 @@ export class TransferService {
             'Only the sending or receiving branch (or admin) can edit this transfer',
           );
         }
-      } else if (
-        opts.actorBranchId &&
-        transfer.from_branch_id !== opts.actorBranchId &&
-        transfer.to_branch_id !== opts.actorBranchId
-      ) {
-        throw new AppError(
-          403,
-          'Switch to the sending or receiving branch to edit this transfer',
-        );
       }
 
       const updateData: Prisma.TransferUpdateInput = {};
@@ -328,12 +320,12 @@ export class TransferService {
         );
       }
 
-      // Receive is always destination-only (including admins — switch to that branch first).
-      if (status === 'RECEIVED') {
+      // Receive: destination branch, or company-wide admin/warehouse acting for them.
+      if (status === 'RECEIVED' && !opts?.isAdmin) {
         if (!opts?.actorBranchId || transfer.to_branch_id !== opts.actorBranchId) {
           throw new AppError(
             403,
-            'Only the destination branch can mark this transfer as received',
+            'Only the destination branch (or admin / warehouse) can mark this transfer as received',
           );
         }
       }
@@ -432,7 +424,8 @@ export class TransferService {
     incomingOnly?: boolean;
   }) {
     const page = Math.max(params.page || 1, 1);
-    const limit = Math.min(Math.max(params.limit || 20, 1), 100);
+    // Allow larger pages for filtered exports (cap keeps abuse in check).
+    const limit = Math.min(Math.max(params.limit || 20, 1), 5000);
     const skip = (page - 1) * limit;
     const incomingOnly = Boolean(params.incomingOnly && params.branchId);
 

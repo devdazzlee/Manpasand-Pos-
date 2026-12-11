@@ -41,6 +41,19 @@ export const isCostHidden = (role?: string | null) =>
 export const isBranchFrontRole = (role?: string | null) =>
   role === "BRANCH_MANAGER" || role === "SUPERVISOR" || role === "CASHIER";
 
+/**
+ * Company-wide inventory operators — can act on transfers for any branch
+ * (receive / edit / cancel) without switching into sender or destination.
+ */
+export const isCompanyInventoryOpsRole = (role?: string | null) =>
+  role === "ADMIN" ||
+  role === "SUPER_ADMIN" ||
+  role === "WAREHOUSE_MANAGER" ||
+  role === "PURCHASE_MANAGER";
+
+export const getCompanyInventoryOps = () =>
+  typeof window !== "undefined" && isCompanyInventoryOpsRole(localStorage.getItem("role"));
+
 export const getHideCost = () =>
   typeof window !== "undefined" && isCostHidden(localStorage.getItem("role"));
 

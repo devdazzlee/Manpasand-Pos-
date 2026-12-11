@@ -71,10 +71,23 @@ export const updateTransferStatus = asyncHandler(async (req: Request, res: Respo
   new ApiResponse(transfer, 'Transfer status updated').send(res);
 });
 
+/** Parse list date filters — ISO timestamps or YYYY-MM-DD (calendar day). */
+function parseTransferListDate(raw: unknown, endOfDay: boolean): Date | undefined {
+  if (raw == null || raw === '') return undefined;
+  const s = String(raw).trim();
+  if (!s) return undefined;
+  // YYYY-MM-DD → inclusive local calendar day in Asia/Karachi (store TZ).
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return new Date(`${s}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:00`);
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
 export const listTransfers = asyncHandler(async (req: Request, res: Response) => {
   const query = req.query as any;
-  const startDate = query.startDate ? new Date(query.startDate) : undefined;
-  const endDate = query.endDate ? new Date(query.endDate) : undefined;
+  const startDate = parseTransferListDate(query.startDate, false);
+  const endDate = parseTransferListDate(query.endDate, true);
   const incomingRaw = query.incomingOnly;
   const incomingOnly =
     incomingRaw === true ||
