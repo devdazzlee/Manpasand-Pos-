@@ -29,7 +29,6 @@ import {
   DetailSheetFooter,
   DetailSheetHeader,
 } from "@/components/ui/detail-sheet";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   Plus,
   Truck,
@@ -63,7 +62,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { format } from "date-fns";
@@ -76,7 +74,21 @@ import { InventoryKpiGrid } from "@/components/inventory/stock-ops/inventory-kpi
 import { formatQty } from "@/components/inventory/stock-ops/export-utils";
 import { useLogoDataUri } from "@/hooks/use-logo-data-uri";
 import { TransferExportDialog } from "@/components/inventory/transfer-export-dialog";
-import { TRANSFER_REASONS, TransferEditDialog } from "@/components/inventory/transfer-edit-dialog";
+import {
+  StatusPill,
+  TRANSFER_REASONS,
+  billPreview,
+  billTitle,
+  isOpen,
+  lineQty,
+  openLines,
+  plural,
+  printTransferSlip,
+  toDateTimeInput,
+  type TransferBill,
+} from "@/components/inventory/transfer-bill";
+import { TransferBillEditor } from "@/components/inventory/transfer-bill-editor";
+import { TransferStatusDialog, type TransferAction } from "@/components/inventory/transfer-status-dialog";
 import { useScrollToTopOnPageChange } from "@/hooks/use-scroll-to-top-on-page-change";
 import {
   StockProductPicker,
@@ -223,41 +235,14 @@ function resolveTransferDateBounds(
 const DEFAULT_TRANSFER_FORM = {
   fromBranchId: "",
   toBranchId: "",
+  /** Empty = the moment it is saved. */
+  transferDate: "",
   notes: "",
   reason: "Stock Replenishment",
   carrierName: "",
   vehicleNo: "",
   estimatedArrival: "",
 };
-
-type TransferStatus = "PENDING" | "DISPATCHED" | "RECEIVED" | "CANCELLED";
-
-interface TransferRow {
-  id: string;
-  reference_no?: string | null;
-  transfer_date: string;
-  quantity: string | number;
-  status: TransferStatus | string;
-  reason?: string | null;
-  carrier_name?: string | null;
-  vehicle_no?: string | null;
-  estimated_arrival?: string | null;
-  notes?: string | null;
-  from_branch_id?: string | null;
-  to_branch_id?: string | null;
-  product?: { id: string; name: string; sku?: string | null } | null;
-  from_branch?: { id: string; name: string } | null;
-  to_branch?: { id: string; name: string } | null;
-  user?: { email?: string | null } | null;
-}
-
-function transferToBranchId(t: TransferRow) {
-  return t.to_branch_id || t.to_branch?.id || "";
-}
-
-function transferFromBranchId(t: TransferRow) {
-  return t.from_branch_id || t.from_branch?.id || "";
-}
 
 function validateTransferLines(lines: StockLineItem[]): string | null {
   if (lines.length === 0) return "Add at least one product";
@@ -268,42 +253,6 @@ function validateTransferLines(lines: StockLineItem[]): string | null {
     }
   }
   return null;
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  PENDING: "Pending",
-  DISPATCHED: "In transit",
-  RECEIVED: "Received",
-  CANCELLED: "Cancelled",
-};
-
-function StatusPill({ status }: { status: string }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold",
-        statusTone(status),
-      )}
-    >
-      <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
-      {STATUS_LABEL[status] || status}
-    </span>
-  );
-}
-
-function statusTone(s: string) {
-  switch (s) {
-    case "PENDING":
-      return "bg-amber-50 text-amber-800 border-amber-200";
-    case "DISPATCHED":
-      return "bg-sky-50 text-sky-800 border-sky-200";
-    case "RECEIVED":
-      return "bg-emerald-50 text-emerald-800 border-emerald-200";
-    case "CANCELLED":
-      return "bg-rose-50 text-rose-800 border-rose-200";
-    default:
-      return "bg-gray-50 text-gray-700 border-gray-200";
-  }
 }
 
 export function Transfers() {
@@ -325,7 +274,7 @@ export function Transfers() {
     fetchBranches,
   } = usePosData();
 
-  const [transfers, setTransfers] = useState<TransferRow[]>([]);
+  const [transfers, setTransfers] = useState<TransferBill[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -341,10 +290,9 @@ export function Transfers() {
     unitsInTransit: 0,
     incomingToReceive: 0,
   });
-  const [cancelTarget, setCancelTarget] = useState<TransferRow | null>(null);
-  /** Sender cancel vs destination "Not received" — same CANCELLED status, different copy. */
-  const [cancelMode, setCancelMode] = useState<"cancel" | "reject">("cancel");
-  const [editTarget, setEditTarget] = useState<TransferRow | null>(null);
+  /** Receive / Not received / Cancel popup. */
+  const [statusAction, setStatusAction] = useState<TransferAction | null>(null);
+  const [editTarget, setEditTarget] = useState<TransferBill | null>(null);
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
@@ -374,8 +322,7 @@ export function Transfers() {
   const [form, setForm] = useState(DEFAULT_TRANSFER_FORM);
 
   const [detailOpen, setDetailOpen] = useState(false);
-  const [detailRow, setDetailRow] = useState<TransferRow | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRow, setDetailRow] = useState<TransferBill | null>(null);
 
   const buildTransferListParams = useCallback(
     (pg: number, limit: number) => {
@@ -433,7 +380,7 @@ export function Transfers() {
       setLoading(true);
       try {
         const params = buildTransferListParams(pg, pageSize);
-        const res = await apiClient.get(`${API_BASE}/transfers`, { params });
+        const res = await apiClient.get(`${API_BASE}/transfers/bills`, { params });
         setTransfers(res.data?.data || []);
         setTotal(res.data?.meta?.total ?? res.data?.data?.length ?? 0);
         setTotalPages(res.data?.meta?.totalPages ?? 1);
@@ -583,6 +530,9 @@ export function Transfers() {
       errors.toBranchId = "Source and destination must be different";
     }
 
+    if (form.transferDate && new Date(form.transferDate).getTime() > Date.now()) {
+      errors.transferDate = "Date cannot be in the future";
+    }
     const lineErr = validateTransferLines(transferLines);
     if (lineErr) errors.lines = lineErr;
 
@@ -596,85 +546,50 @@ export function Transfers() {
     setFormErrors({});
 
     setSubmitting(true);
-    let ok = 0;
-    let fail = 0;
-    let lastError: string | null = null;
-
     try {
-      for (const line of transferLines) {
-        try {
-          await apiClient.post(`${API_BASE}/transfers`, {
-            productId: line.productId,
-            fromBranchId: form.fromBranchId,
-            toBranchId: form.toBranchId,
-            quantity: Number(line.quantity),
-            notes: form.notes || undefined,
-            reason: form.reason || undefined,
-            carrierName: form.carrierName || undefined,
-            vehicleNo: form.vehicleNo || undefined,
-            estimatedArrival: form.estimatedArrival || undefined,
-          });
-          ok++;
-        } catch (e: any) {
-          fail++;
-          lastError = e?.response?.data?.message || "Failed to create transfer";
-        }
-      }
-
-      if (ok > 0) {
-        toast.success(`Created ${ok} transfer${ok === 1 ? "" : "s"}`);
-        setDialogOpen(false);
-        resetTransferForm();
-        setPage(1);
-        fetchTransfers(1);
-        fetchStockLevels();
-      }
-      if (fail > 0) {
-        toast.error(
-          lastError || `Failed to create ${fail} transfer${fail === 1 ? "" : "s"}`,
-        );
-      }
+      await apiClient.post(`${API_BASE}/transfers/bills`, {
+        fromBranchId: form.fromBranchId,
+        toBranchId: form.toBranchId,
+        transferDate: form.transferDate ? new Date(form.transferDate).toISOString() : undefined,
+        notes: form.notes || undefined,
+        reason: form.reason || undefined,
+        carrierName: form.carrierName || undefined,
+        vehicleNo: form.vehicleNo || undefined,
+        estimatedArrival: form.estimatedArrival || undefined,
+        lines: transferLines.map((l) => ({ productId: l.productId, quantity: Number(l.quantity) })),
+      });
+      toast.success(`Transfer created with ${plural(transferLines.length, "product")}`);
+      setDialogOpen(false);
+      resetTransferForm();
+      setPage(1);
+      fetchTransfers(1);
+      fetchStockLevels();
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "Failed to create transfer");
     } finally {
       setSubmitting(false);
     }
   };
 
   // Receive / Not received — destination, or admin / warehouse (any branch).
-  const canReceiveTransfer = (t: TransferRow) => {
-    if (t.status !== "DISPATCHED" && t.status !== "PENDING") return false;
+  const canReceiveTransfer = (t: TransferBill) => {
+    if (!isOpen(t)) return false;
     if (companyOps && !readOnly) return true;
-    return Boolean(myBranchId && transferToBranchId(t) === myBranchId);
+    return Boolean(myBranchId && t.to_branch_id === myBranchId);
   };
 
-  const canRejectTransfer = (t: TransferRow) => canReceiveTransfer(t);
-
-  // Cancel at source; company-wide ops may cancel any in-transit transfer.
-  const canCancelTransfer = (t: TransferRow) => {
-    if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
+  // Cancel / dispatch at source; company-wide ops may act on any open transfer.
+  const canCancelTransfer = (t: TransferBill) => {
+    if (!isOpen(t)) return false;
     if (companyOps && !readOnly) return true;
-    if (myBranchId) return transferFromBranchId(t) === myBranchId;
+    if (myBranchId) return t.from_branch_id === myBranchId;
     return !readOnly;
   };
 
-  const canDispatchTransfer = (t: TransferRow) => {
-    if (t.status !== "PENDING") return false;
-    if (companyOps && !readOnly) return true;
-    if (myBranchId) return transferFromBranchId(t) === myBranchId;
-    return !readOnly;
-  };
+  const canDispatchTransfer = (t: TransferBill) => t.status === "PENDING" && canCancelTransfer(t);
 
   // Edit while in transit — sender, destination, or admin / warehouse.
-  const canEditTransfer = (t: TransferRow) => {
-    if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
-    if (companyOps && !readOnly) return true;
-    if (myBranchId) {
-      return (
-        transferFromBranchId(t) === myBranchId ||
-        transferToBranchId(t) === myBranchId
-      );
-    }
-    return !readOnly;
-  };
+  const canEditTransfer = (t: TransferBill) => canCancelTransfer(t) || canReceiveTransfer(t);
 
   const showIncomingToReceive = useCallback(() => {
     if (!myBranchId) {
@@ -699,45 +614,31 @@ export function Transfers() {
     return () => window.removeEventListener(OPEN_TRANSFERS_TO_RECEIVE, applyFocus);
   }, [showIncomingToReceive]);
 
-  const handleTransferSaved = (updated?: TransferRow) => {
-    setEditTarget(null);
+  /** Show a changed transfer everywhere it is on screen. */
+  const handleTransferChanged = (updated: TransferBill) => {
     fetchTransfers();
     fetchStockLevels();
     void refreshIncomingTransfers({ silent: true });
-    if (updated && detailRow?.id === updated.id) setDetailRow(updated);
+    setDetailRow((open) => (open?.bill_no === updated.bill_no ? updated : open));
   };
 
-  const updateStatus = async (id: string, status: string) => {
-    const row = transfers.find((t) => t.id === id) || detailRow;
-    if (status === "RECEIVED") {
-      if (!row || !canReceiveTransfer(row)) return;
-    } else if (status === "CANCELLED") {
-      // Sender cancel or destination / admin "Not received"
-      if (!row || !(canCancelTransfer(row) || canRejectTransfer(row))) return;
-    } else if (readOnly) {
-      return;
-    }
-    setStatusBusyId(id);
+  const updateStatus = async (bill: TransferBill, status: string, lineIds?: string[]) => {
+    setStatusBusyId(bill.id);
     try {
-      await apiClient.patch(`${API_BASE}/transfers/${id}/status`, {
-        status,
-        ...(myBranchId ? { branchId: myBranchId } : {}),
-      });
-      void refreshIncomingTransfers({ silent: true });
+      const res = await apiClient.patch(
+        `${API_BASE}/transfers/bills/${encodeURIComponent(bill.bill_no)}/status`,
+        { status, lineIds, ...(myBranchId ? { branchId: myBranchId } : {}) },
+      );
+      const what = plural(lineIds?.length ?? openLines(bill).length, "product");
       toast.success(
         status === "RECEIVED"
-          ? "Received — stock added to the destination branch"
+          ? `${what} received, stock added to ${bill.to_branch.name}`
           : status === "CANCELLED"
-            ? cancelMode === "reject"
-              ? "Marked not received — stock returned to the source branch"
-              : "Cancelled — stock returned to the source branch"
-            : `Marked as ${(STATUS_LABEL[status] || status).toLowerCase()}`,
+            ? `${what} returned to ${bill.from_branch.name}`
+            : "Marked as in transit",
       );
-      fetchTransfers();
-      fetchStockLevels();
-      if (detailRow?.id === id) {
-        setDetailRow((prev) => (prev ? { ...prev, status } : prev));
-      }
+      setStatusAction(null);
+      handleTransferChanged(res.data.data);
     } catch (e: any) {
       toast.error(e?.response?.data?.message || "Failed to update status");
     } finally {
@@ -745,120 +646,87 @@ export function Transfers() {
     }
   };
 
-  const openDetail = async (row: TransferRow) => {
-    setDetailOpen(true);
-    setDetailRow(row);
-    setDetailLoading(true);
-    try {
-      const res = await apiClient.get(`${API_BASE}/transfers/${row.id}`);
-      if (res.data?.data) setDetailRow(res.data.data);
-    } catch {
-      /* keep list row */
-    } finally {
-      setDetailLoading(false);
-    }
+  /** One product: receive straight away. Several: let the user tick what arrived. */
+  const receive = (t: TransferBill) => {
+    if (openLines(t).length > 1) setStatusAction({ bill: t, mode: "receive" });
+    else void updateStatus(t, "RECEIVED");
   };
 
-  const printSlip = (t: TransferRow) => {
-    const w = window.open("", "_blank");
-    if (!w) return;
-    w.document.write(`
-      <html><head><title>Transfer ${t.reference_no || t.id}</title></head>
-      <body style="font-family: system-ui,sans-serif; padding: 32px; color: #111;">
-        <h1 style="margin:0 0 4px;font-size:20px;">MANPASAND — Transfer slip</h1>
-        <p style="margin:0 0 24px;color:#666;font-size:13px;">${t.reference_no || t.id}</p>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:13px;margin-bottom:24px;">
-          <div>
-            <p><strong>From:</strong> ${t.from_branch?.name || "—"}</p>
-            <p><strong>To:</strong> ${t.to_branch?.name || "—"}</p>
-            <p><strong>Date:</strong> ${new Date(t.transfer_date).toLocaleString()}</p>
-          </div>
-          <div>
-            <p><strong>Status:</strong> ${t.status}</p>
-            <p><strong>Reason:</strong> ${t.reason || "—"}</p>
-            <p><strong>Carrier:</strong> ${t.carrier_name || "—"} · ${t.vehicle_no || "—"}</p>
-          </div>
-        </div>
-        <table style="width:100%;border-collapse:collapse;font-size:13px;">
-          <thead>
-            <tr style="background:#f8fafc;text-align:left;">
-              <th style="padding:10px;border-bottom:1px solid #e2e8f0;">Product</th>
-              <th style="padding:10px;border-bottom:1px solid #e2e8f0;">SKU</th>
-              <th style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:right;">Qty</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td style="padding:10px;border-bottom:1px solid #f1f5f9;">${t.product?.name || "—"}</td>
-              <td style="padding:10px;border-bottom:1px solid #f1f5f9;font-family:monospace;">${t.product?.sku || "—"}</td>
-              <td style="padding:10px;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:600;">${t.quantity}</td>
-            </tr>
-          </tbody>
-        </table>
-        ${t.notes ? `<p style="margin-top:20px;font-size:13px;"><strong>Notes:</strong> ${t.notes}</p>` : ""}
-        <div style="margin-top:48px;display:grid;grid-template-columns:1fr 1fr;gap:40px;text-align:center;font-size:11px;color:#64748b;">
-          <div style="border-top:1px solid #cbd5e1;padding-top:8px;">Dispatch signature</div>
-          <div style="border-top:1px solid #cbd5e1;padding-top:8px;">Receive signature</div>
-        </div>
-      </body></html>
-    `);
-    w.document.close();
-    w.print();
+  const openDetail = async (row: TransferBill) => {
+    setDetailOpen(true);
+    setDetailRow(row);
+    try {
+      const res = await apiClient.get(`${API_BASE}/transfers/bills/${encodeURIComponent(row.bill_no)}`);
+      const fresh: TransferBill | undefined = res.data?.data;
+      if (fresh) setDetailRow((open) => (open?.bill_no === fresh.bill_no ? fresh : open));
+    } catch {
+      /* keep list row */
+    }
   };
 
   const arrivalDate = form.estimatedArrival
     ? new Date(form.estimatedArrival)
     : undefined;
 
-  const statusActions = (t: TransferRow, layout: "table" | "card" | "detail" = "table") => {
+  const statusActions = (t: TransferBill, layout: "table" | "card" | "detail" = "table") => {
     const busy = statusBusyId === t.id;
     const showDispatch = canDispatchTransfer(t);
     const showReceive = canReceiveTransfer(t);
-    const showReject = canRejectTransfer(t);
     const showCancel = canCancelTransfer(t);
-    const showEdit = canEditTransfer(t);
-    const hasMore = showReject || showCancel || showEdit;
     const isCard = layout === "card";
     const isDetail = layout === "detail";
 
     const iconBtn =
-      "h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-slate-900";
+      "h-8 shrink-0 rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-slate-900";
+    const iconSize = isDetail ? "px-3 text-xs font-medium" : "w-8 px-0";
 
     return (
       <div
-        className={cn(
-          "flex items-center gap-2",
-          isCard ? "w-full justify-between" : "justify-end",
-          isDetail && "flex-wrap",
-        )}
+        className={cn("flex items-center gap-2", isCard || isDetail ? "w-full justify-between" : "justify-end")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="inline-flex items-center gap-1">
+          {!isDetail ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className={cn(iconBtn, iconSize)}
+              title="View details"
+              onClick={() => openDetail(t)}
+            >
+              <Eye className="h-3.5 w-3.5" />
+            </Button>
+          ) : null}
+          {canEditTransfer(t) ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className={cn(iconBtn, iconSize)}
+              title="Edit transfer"
+              disabled={busy}
+              onClick={() => setEditTarget(t)}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              {isDetail ? <span className="ml-1.5">Edit</span> : null}
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="outline"
-            className={iconBtn}
-            title="View details"
-            onClick={() => openDetail(t)}
-          >
-            <Eye className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className={iconBtn}
+            className={cn(iconBtn, iconSize)}
             title="Print slip"
-            onClick={() => printSlip(t)}
+            onClick={() => printTransferSlip(t)}
           >
             <Printer className="h-3.5 w-3.5" />
+            {isDetail ? <span className="ml-1.5">Print</span> : null}
           </Button>
-          {hasMore ? (
+          {showReceive || showCancel ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   size="sm"
                   variant="outline"
-                  className={iconBtn}
+                  className={cn(iconBtn, "w-8 px-0")}
                   title="More actions"
                   disabled={busy}
                 >
@@ -866,22 +734,9 @@ export function Transfers() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-48">
-                {showEdit ? (
+                {showReceive ? (
                   <DropdownMenuItem
-                    onClick={() => setEditTarget(t)}
-                    className="gap-2"
-                  >
-                    <Pencil className="h-3.5 w-3.5 text-amber-600" />
-                    Edit transfer
-                  </DropdownMenuItem>
-                ) : null}
-                {showEdit && (showReject || showCancel) ? <DropdownMenuSeparator /> : null}
-                {showReject ? (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      setCancelMode("reject");
-                      setCancelTarget(t);
-                    }}
+                    onClick={() => setStatusAction({ bill: t, mode: "reject" })}
                     className="gap-2 text-rose-700 focus:text-rose-800"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -890,10 +745,7 @@ export function Transfers() {
                 ) : null}
                 {showCancel ? (
                   <DropdownMenuItem
-                    onClick={() => {
-                      setCancelMode("cancel");
-                      setCancelTarget(t);
-                    }}
+                    onClick={() => setStatusAction({ bill: t, mode: "cancel" })}
                     className="gap-2 text-rose-700 focus:text-rose-800"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -912,7 +764,7 @@ export function Transfers() {
                 size="sm"
                 className="h-8 shrink-0 bg-sky-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-sky-700"
                 disabled={busy}
-                onClick={() => updateStatus(t.id, "DISPATCHED")}
+                onClick={() => void updateStatus(t, "DISPATCHED")}
               >
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
                   <>
@@ -927,7 +779,7 @@ export function Transfers() {
                 size="sm"
                 className="h-8 shrink-0 bg-emerald-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
                 disabled={busy}
-                onClick={() => updateStatus(t.id, "RECEIVED")}
+                onClick={() => receive(t)}
               >
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
                   <>
@@ -1025,9 +877,7 @@ export function Transfers() {
         submitting={submitting}
         submitDisabled={!detailsReady || transferLines.length === 0}
         submitLabel={
-          transferLines.length > 0
-            ? `Create ${transferLines.length} transfer${transferLines.length === 1 ? "" : "s"}`
-            : "Create transfer"
+          transferLines.length > 0 ? `Create transfer · ${plural(transferLines.length, "product")}` : "Create transfer"
         }
         footerHint={
           !detailsReady
@@ -1154,7 +1004,24 @@ export function Transfers() {
           </div>
 
           {/* Details: one row */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            <div className="space-y-1.5">
+              <Label htmlFor="new-transfer-date" className="text-xs font-semibold text-slate-600">
+                Transfer date
+              </Label>
+              <Input
+                id="new-transfer-date"
+                type="datetime-local"
+                value={form.transferDate || toDateTimeInput(new Date())}
+                max={toDateTimeInput(new Date())}
+                onChange={(e) => {
+                  setForm((f) => ({ ...f, transferDate: e.target.value }));
+                  setFormErrors((errs) => ({ ...errs, transferDate: "" }));
+                }}
+                className={cn("h-10 bg-white text-sm", formErrors.transferDate && "border-red-400")}
+              />
+              {formErrors.transferDate ? <p className="text-xs text-red-500">{formErrors.transferDate}</p> : null}
+            </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-slate-600">Reason</Label>
               <Select value={form.reason} onValueChange={(v) => setForm((f) => ({ ...f, reason: v }))}>
@@ -1710,11 +1577,11 @@ export function Transfers() {
                     <TableHeader>
                       <TableRow className="bg-slate-50/90 hover:bg-slate-50/90 [&>th]:h-11 [&>th]:text-[11px] [&>th]:font-semibold [&>th]:uppercase [&>th]:tracking-wider [&>th]:text-slate-500">
                         <TableHead className="pl-5 pr-3">Date</TableHead>
-                        <TableHead className="px-3">Product</TableHead>
+                        <TableHead className="px-3">Products</TableHead>
                         <TableHead className="px-3">Route</TableHead>
-                        <TableHead className="px-3 text-right">Qty</TableHead>
+                        <TableHead className="whitespace-nowrap px-3 text-right">Total qty</TableHead>
                         <TableHead className="px-3">Status</TableHead>
-                        <TableHead className="min-w-[200px] pl-3 pr-5 text-right">Actions</TableHead>
+                        <TableHead className="min-w-[240px] pl-3 pr-5 text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1734,31 +1601,41 @@ export function Transfers() {
                                 {format(ts, "hh:mm a")}
                               </div>
                             </TableCell>
-                            <TableCell className="max-w-[240px] px-3 py-3.5">
+                            <TableCell className="min-w-[220px] max-w-[320px] px-3 py-3.5">
                               <p className="text-sm font-semibold leading-snug text-slate-900 line-clamp-2">
-                                {t.product?.name || "—"}
+                                {billTitle(t)}
                               </p>
-                              <p className="mt-1 truncate font-mono text-[11px] text-slate-400" title={t.reference_no || t.product?.sku || undefined}>
-                                {t.reference_no || t.product?.sku || "—"}
+                              {t.product_count > 1 ? (
+                                <p className="mt-0.5 text-xs leading-snug text-slate-500 line-clamp-2" title={billPreview(t, "")}>
+                                  {billPreview(t, debouncedSearch)}
+                                </p>
+                              ) : null}
+                              <p className="mt-1 truncate font-mono text-[11px] text-slate-400" title={t.reference_no}>
+                                {t.reference_no}
                               </p>
                             </TableCell>
                             <TableCell className="min-w-[180px] px-3 py-3.5">
                               <div className="flex flex-col gap-1 text-sm">
-                                <span className="truncate text-slate-600" title={t.from_branch?.name || undefined}>
+                                <span className="truncate text-slate-600" title={t.from_branch.name}>
                                   <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">From</span>
-                                  {t.from_branch?.name || "—"}
+                                  {t.from_branch.name}
                                 </span>
-                                <span className="truncate font-medium text-slate-900" title={t.to_branch?.name || undefined}>
+                                <span className="truncate font-medium text-slate-900" title={t.to_branch.name}>
                                   <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wide text-blue-500">To</span>
-                                  {t.to_branch?.name || "—"}
+                                  {t.to_branch.name}
                                 </span>
                               </div>
                             </TableCell>
                             <TableCell className="px-3 py-3.5 text-right text-sm font-semibold tabular-nums text-slate-900">
-                              {formatQty(Number(t.quantity) || 0)}
+                              {formatQty(t.quantity)}
                             </TableCell>
                             <TableCell className="px-3 py-3.5">
                               <StatusPill status={t.status} />
+                              {t.status === "PARTIAL" ? (
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  {t.received_count} of {t.product_count} products
+                                </p>
+                              ) : null}
                             </TableCell>
                             <TableCell className="py-3.5 pl-3 pr-5">
                               {statusActions(t, "table")}
@@ -1786,15 +1663,18 @@ export function Transfers() {
                       >
                         <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3.5">
                           <div className="min-w-0 space-y-2">
-                            <StatusPill status={t.status} />
+                            <StatusPill
+                              status={t.status}
+                              label={t.status === "PARTIAL" ? `${t.received_count} of ${t.product_count} received` : undefined}
+                            />
                             <p className="text-[11px] tabular-nums text-slate-500">
                               {format(ts, "dd MMM yyyy · hh:mm a")}
                             </p>
                           </div>
                           <div className="shrink-0 text-right">
-                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Qty</p>
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Total qty</p>
                             <p className="mt-0.5 text-xl font-bold tabular-nums text-slate-900">
-                              {formatQty(Number(t.quantity) || 0)}
+                              {formatQty(t.quantity)}
                             </p>
                           </div>
                         </div>
@@ -1802,27 +1682,30 @@ export function Transfers() {
                         <div className="flex flex-1 flex-col gap-3.5 px-4 py-4">
                           <div className="min-w-0">
                             <h3 className="text-[15px] font-semibold leading-snug text-slate-900 line-clamp-2">
-                              {t.product?.name || "Transfer"}
+                              {billTitle(t)}
                             </h3>
-                            {(t.reference_no || t.product?.sku) ? (
-                              <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-slate-400">
-                                {t.reference_no ? `Ref ${t.reference_no}` : `SKU ${t.product?.sku}`}
+                            {t.product_count > 1 ? (
+                              <p className="mt-0.5 text-xs leading-snug text-slate-500 line-clamp-2" title={billPreview(t, "")}>
+                                {billPreview(t, debouncedSearch)}
                               </p>
                             ) : null}
+                            <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-slate-400">
+                              Ref {t.reference_no}
+                            </p>
                           </div>
 
                           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2.5">
                             <div className="min-w-0">
                               <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">From</p>
-                              <p className="mt-0.5 truncate text-xs font-medium text-slate-700" title={t.from_branch?.name || undefined}>
-                                {t.from_branch?.name || "—"}
+                              <p className="mt-0.5 truncate text-xs font-medium text-slate-700" title={t.from_branch.name}>
+                                {t.from_branch.name}
                               </p>
                             </div>
                             <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
                             <div className="min-w-0 text-right">
                               <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-500">To</p>
-                              <p className="mt-0.5 truncate text-xs font-semibold text-slate-900" title={t.to_branch?.name || undefined}>
-                                {t.to_branch?.name || "—"}
+                              <p className="mt-0.5 truncate text-xs font-semibold text-slate-900" title={t.to_branch.name}>
+                                {t.to_branch.name}
                               </p>
                             </div>
                           </div>
@@ -1913,165 +1796,144 @@ export function Transfers() {
         ) : null}
       </Card>
 
-      {/* Detail dialog */}
-      <DetailSheet open={detailOpen} onOpenChange={setDetailOpen} size="md">
-        <DetailSheetHeader
-          title="Transfer detail"
-          subtitle={detailRow?.reference_no || "Movement record"}
-        />
-        <DetailSheetBody>
-          {detailLoading && !detailRow ? (
-            <div className="flex justify-center py-10">
-              <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
-            </div>
-          ) : detailRow ? (
-            <div className="space-y-4 text-sm">
+      {/* One transfer with all of its products */}
+      <DetailSheet open={detailOpen} onOpenChange={setDetailOpen} size="xl">
+        {detailRow ? (
+          <>
+            <DetailSheetHeader
+              icon={<Truck className="h-5 w-5" />}
+              title={detailRow.product_count > 1 ? `Transfer of ${plural(detailRow.product_count, "product")}` : "Transfer"}
+              subtitle={detailRow.reference_no}
+            />
+            <DetailSheetBody className="space-y-4 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <StatusPill status={detailRow.status} />
-                <span className="text-xs text-gray-500">
-                  {new Date(detailRow.transfer_date).toLocaleString()}
+                <StatusPill
+                  status={detailRow.status}
+                  label={
+                    detailRow.status === "PARTIAL"
+                      ? `${detailRow.received_count} of ${detailRow.product_count} received`
+                      : undefined
+                  }
+                />
+                <span className="text-xs tabular-nums text-slate-500">
+                  {format(new Date(detailRow.transfer_date), "EEE, dd MMM yyyy · hh:mm a")}
                 </span>
               </div>
 
-              <div className="rounded-lg border border-gray-100 bg-gray-50/80 p-3 space-y-2">
-                <p className="font-semibold text-gray-900">
-                  {detailRow.product?.name || "—"}
-                </p>
-                {detailRow.product?.sku ? (
-                  <p className="text-xs font-mono text-gray-500">
-                    {detailRow.product.sku}
-                  </p>
-                ) : null}
-                <div className="flex items-center gap-2 text-sm text-gray-700 pt-1">
-                  <span>{detailRow.from_branch?.name || "—"}</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-gray-400" />
-                  <span>{detailRow.to_branch?.name || "—"}</span>
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">From</p>
+                  <p className="mt-0.5 font-medium text-slate-900">{detailRow.from_branch.name}</p>
+                </div>
+                <ArrowRight className="h-4 w-4 text-slate-400" />
+                <div className="min-w-0 text-right">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-500">To</p>
+                  <p className="mt-0.5 font-medium text-slate-900">{detailRow.to_branch.name}</p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-lg border border-gray-100 p-2.5">
-                  <p className="text-[10px] uppercase text-gray-400">Qty</p>
-                  <p className="text-base font-bold tabular-nums mt-0.5">
-                    {formatQty(Number(detailRow.quantity) || 0)}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-gray-100 p-2.5">
-                  <p className="text-[10px] uppercase text-gray-400">Reason</p>
-                  <p className="text-xs font-medium mt-1 line-clamp-2">
-                    {detailRow.reason || "—"}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-gray-100 p-2.5">
-                  <p className="text-[10px] uppercase text-gray-400">Carrier</p>
-                  <p className="text-xs font-medium mt-1 line-clamp-2">
-                    {[detailRow.carrier_name, detailRow.vehicle_no].filter(Boolean).join(" · ") || "—"}
-                  </p>
-                </div>
+              <div className="overflow-hidden rounded-xl border border-slate-200">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500 [&>th]:px-3 [&>th]:py-2.5">
+                      <th className="w-10">#</th>
+                      <th>Product</th>
+                      <th className="text-right">Qty</th>
+                      {detailRow.lines.length > 1 ? <th className="w-px whitespace-nowrap text-right">Status</th> : null}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {detailRow.lines.map((line, i) => {
+                      const removed = line.status === "CANCELLED" && detailRow.status !== "CANCELLED";
+                      return (
+                        <tr key={line.id} className={cn("[&>td]:px-3 [&>td]:py-2.5", removed && "text-slate-400")}>
+                          <td className="tabular-nums text-slate-400">{i + 1}</td>
+                          <td>
+                            <p className={cn("font-medium leading-snug", removed ? "line-through" : "text-slate-900")}>
+                              {line.product.name}
+                            </p>
+                            {line.product.sku ? (
+                              <p className="mt-0.5 font-mono text-[11px] text-slate-400">{line.product.sku}</p>
+                            ) : null}
+                          </td>
+                          <td
+                            className={cn(
+                              "whitespace-nowrap text-right font-semibold tabular-nums",
+                              removed ? "line-through" : "text-slate-900",
+                            )}
+                          >
+                            {lineQty(line)}
+                          </td>
+                          {detailRow.lines.length > 1 ? (
+                            <td className="text-right">
+                              <StatusPill status={line.status} label={removed ? "Removed" : undefined} />
+                            </td>
+                          ) : null}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t border-slate-200 bg-slate-50 text-xs text-slate-600 [&>td]:px-3 [&>td]:py-2.5">
+                      <td colSpan={2}>{plural(detailRow.product_count, "product")}</td>
+                      <td className="text-right text-sm font-bold tabular-nums text-slate-900">
+                        {formatQty(detailRow.quantity)}
+                      </td>
+                      {detailRow.lines.length > 1 ? <td /> : null}
+                    </tr>
+                  </tfoot>
+                </table>
               </div>
 
-              {detailRow.estimated_arrival ? (
-                <p className="text-xs text-gray-600">
-                  Expected arrival: {format(new Date(detailRow.estimated_arrival), "dd MMM yyyy")}
-                </p>
-              ) : null}
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                {[
+                  ["Reason", detailRow.reason],
+                  ["Carrier", [detailRow.carrier_name, detailRow.vehicle_no].filter(Boolean).join(" · ")],
+                  [
+                    "Expected arrival",
+                    detailRow.estimated_arrival ? format(new Date(detailRow.estimated_arrival), "dd MMM yyyy") : "",
+                  ],
+                  ["Created by", detailRow.user?.email],
+                ].map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{label}</dt>
+                    <dd className="mt-0.5 break-words text-xs font-medium text-slate-700">{value || "—"}</dd>
+                  </div>
+                ))}
+              </dl>
 
               {detailRow.notes ? (
-                <p className="text-xs text-gray-600 leading-relaxed">
-                  {detailRow.notes}
-                </p>
+                <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600">{detailRow.notes}</p>
               ) : null}
-
-              <div className="flex flex-wrap gap-2 pt-1">
-                {statusActions(detailRow, "detail")}
-              </div>
-            </div>
-          ) : null}
-        </DetailSheetBody>
-        <DetailSheetFooter>
-          <Button variant="outline" onClick={() => setDetailOpen(false)}>
-            Close
-          </Button>
-        </DetailSheetFooter>
+            </DetailSheetBody>
+            <DetailSheetFooter>{statusActions(detailRow, "detail")}</DetailSheetFooter>
+          </>
+        ) : null}
       </DetailSheet>
 
-      {/* Edit (in-transit only) */}
-      <TransferEditDialog
-        transfer={editTarget}
+      {/* Edit the whole transfer (in transit only) */}
+      <TransferBillEditor
+        bill={editTarget}
         branches={branches}
         products={products}
         productsLoading={productsLoading}
-        canChangeRoute={companyOps && !readOnly}
+        canChangeProducts={companyOps && !readOnly}
         actingBranchId={myBranchId}
         onClose={() => setEditTarget(null)}
-        onSaved={handleTransferSaved}
+        onSaved={(updated) => {
+          setEditTarget(null);
+          handleTransferChanged(updated);
+        }}
       />
 
-      {/* Cancel / Not received confirmation */}
-      {cancelTarget ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (open || statusBusyId === cancelTarget.id) return;
-            setCancelTarget(null);
-            setCancelMode("cancel");
-          }}
-        >
-          <DialogContent className="block rounded-xl p-5 sm:max-w-md">
-            <div className="flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600">
-                <X className="h-5 w-5" />
-              </span>
-              <div className="min-w-0">
-                <DialogTitle className="pr-6 text-base font-semibold text-slate-900">
-                  {cancelMode === "reject" ? "Mark as not received?" : "Cancel this transfer?"}
-                </DialogTitle>
-                <DialogDescription className="mt-1 text-sm text-slate-600">
-                  {cancelMode === "reject" ? (
-                    <>
-                      You did not get this stock.{" "}
-                      <span className="font-medium text-slate-900">{formatQty(Number(cancelTarget.quantity) || 0)}</span> ×{" "}
-                      {cancelTarget.product?.name || "product"} will go back to{" "}
-                      <span className="font-medium text-slate-900">{cancelTarget.from_branch?.name || "the source branch"}</span>.
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-medium text-slate-900">{formatQty(Number(cancelTarget.quantity) || 0)}</span> ×{" "}
-                      {cancelTarget.product?.name || "product"} will be returned to{" "}
-                      <span className="font-medium text-slate-900">{cancelTarget.from_branch?.name || "the source branch"}</span>. This can&apos;t be undone.
-                    </>
-                  )}
-                </DialogDescription>
-              </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setCancelTarget(null);
-                  setCancelMode("cancel");
-                }}
-                disabled={statusBusyId === cancelTarget.id}
-              >
-                Keep transfer
-              </Button>
-              <Button
-                className="bg-rose-600 text-white hover:bg-rose-700"
-                disabled={statusBusyId === cancelTarget.id}
-                onClick={async () => {
-                  const target = cancelTarget;
-                  await updateStatus(target.id, "CANCELLED");
-                  setCancelTarget(null);
-                  setCancelMode("cancel");
-                }}
-              >
-                {statusBusyId === cancelTarget.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                {cancelMode === "reject" ? "Not received" : "Cancel transfer"}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      <TransferStatusDialog
+        action={statusAction}
+        busy={statusBusyId !== null}
+        onClose={() => setStatusAction(null)}
+        onConfirm={({ bill, mode }, lineIds) =>
+          void updateStatus(bill, mode === "receive" ? "RECEIVED" : "CANCELLED", lineIds)
+        }
+      />
     </div>
   );
 }

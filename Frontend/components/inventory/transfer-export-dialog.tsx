@@ -78,7 +78,8 @@ const STATUS_OPTIONS: { id: StatusFilter; label: string }[] = [
 
 type TransferExportRow = {
   id: string;
-  reference_no?: string | null;
+  /** Same on every product of one transfer. */
+  bill_no: string;
   transfer_date: string;
   quantity: string | number;
   status: string;
@@ -298,11 +299,16 @@ export function TransferExportDialog({
 
   const totals = useMemo(() => {
     const list = rows ?? [];
+    const open = (r: TransferExportRow) => r.status === "DISPATCHED" || r.status === "PENDING";
+    const bills = (match: TransferExportRow[]) => new Set(match.map((r) => r.bill_no));
+    const inTransit = bills(list.filter(open));
     return {
-      transfers: list.length,
+      transfers: bills(list).size,
+      products: list.length,
       qty: list.reduce((s, r) => s + (Number(r.quantity) || 0), 0),
-      inTransit: list.filter((r) => r.status === "DISPATCHED" || r.status === "PENDING").length,
-      received: list.filter((r) => r.status === "RECEIVED").length,
+      inTransit: inTransit.size,
+      // Partly received transfers are still in transit, as in the list.
+      received: [...bills(list.filter((r) => r.status === "RECEIVED"))].filter((b) => !inTransit.has(b)).length,
     };
   }, [rows]);
 
@@ -312,7 +318,7 @@ export function TransferExportDialog({
     try {
       const sheet = rows.map((t) => ({
         Date: t.transfer_date ? new Date(t.transfer_date).toLocaleString() : "",
-        Reference: t.reference_no || "",
+        Transfer: t.bill_no,
         Product: t.product?.name || "",
         SKU: t.product?.sku || "",
         From: t.from_branch?.name || "",
@@ -346,7 +352,8 @@ export function TransferExportDialog({
         subtitle: range.label || "Filtered transfers",
         logoDataUri,
         summary: [
-          { label: "Records", value: totals.transfers.toLocaleString() },
+          { label: "Transfers", value: totals.transfers.toLocaleString() },
+          { label: "Product lines", value: totals.products.toLocaleString() },
           { label: "Quantity", value: formatQty(totals.qty) },
           { label: "In transit", value: String(totals.inTransit) },
           { label: "Received", value: String(totals.received) },

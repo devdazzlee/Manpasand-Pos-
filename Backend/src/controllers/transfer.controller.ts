@@ -1,33 +1,71 @@
 import { Request, Response } from 'express';
 import asyncHandler from '../middleware/asyncHandler';
 import { ApiResponse } from '../utils/apiResponse';
-import { TransferService } from '../services/transfer.service';
+import { TransferDetails, TransferService } from '../services/transfer.service';
 import { pushService } from '../services/push.service';
 
 const transferService = new TransferService();
 
-export const createTransfer = asyncHandler(async (req: Request, res: Response) => {
-  const transfer = await transferService.createTransfer({
-    ...req.body,
-    createdBy: req.user!.id,
-  });
-  const qty = Number(transfer.quantity) || 0;
-  const productName = transfer.product?.name || 'Product';
-  const fromName = transfer.from_branch?.name || 'Source';
-  const toName = transfer.to_branch?.name || 'Destination';
+function notifyIncoming(
+  req: Request,
+  transfer: { bill_no: string; to_branch_id: string; from_branch: { name: string }; to_branch: { name: string } },
+  what: string,
+) {
   void pushService.notifyInventory({
     branchIds: [transfer.to_branch_id],
     includeAdmins: true,
     excludeUserId: req.user?.id,
     payload: {
       title: 'Stock transfer incoming',
-      body: `${qty} × ${productName} · ${fromName} → ${toName}`,
+      body: `${what} · ${transfer.from_branch.name} → ${transfer.to_branch.name}`,
       url: '/?tab=transfers',
-      tag: `transfer-${transfer.id}`,
+      tag: `transfer-${transfer.bill_no}`,
       type: 'transfer',
     },
   });
+}
+
+/** Bill fields shared by create and edit; dates arrive as ISO strings. */
+function detailsFromBody(body: any): TransferDetails {
+  return {
+    notes: body.notes,
+    reason: body.reason,
+    carrierName: body.carrierName,
+    vehicleNo: body.vehicleNo,
+    receiverName: body.receiverName,
+    transferDate: body.transferDate ? new Date(body.transferDate) : undefined,
+    estimatedArrival: body.estimatedArrival ? new Date(body.estimatedArrival) : body.estimatedArrival,
+  };
+}
+
+export const createTransfer = asyncHandler(async (req: Request, res: Response) => {
+  const transfer = await transferService.createTransfer({
+    ...detailsFromBody(req.body),
+    productId: req.body.productId,
+    quantity: req.body.quantity,
+    fromBranchId: req.body.fromBranchId,
+    toBranchId: req.body.toBranchId,
+    createdBy: req.user!.id,
+  });
+  notifyIncoming(req, transfer, `${Number(transfer.quantity)} × ${transfer.product.name}`);
   new ApiResponse(transfer, 'Transfer created successfully', 201).send(res);
+});
+
+export const createTransferBill = asyncHandler(async (req: Request, res: Response) => {
+  const bill = await transferService.createBill({
+    ...detailsFromBody(req.body),
+    fromBranchId: req.body.fromBranchId,
+    toBranchId: req.body.toBranchId,
+    lines: req.body.lines,
+    createdBy: req.user!.id,
+  });
+  const [first] = bill.lines;
+  notifyIncoming(
+    req,
+    bill,
+    bill.product_count === 1 ? `${first.quantity} × ${first.product.name}` : `${bill.product_count} products`,
+  );
+  new ApiResponse(bill, 'Transfer created successfully', 201).send(res);
 });
 
 function actorContext(req: Request) {
@@ -47,19 +85,8 @@ export const updateTransfer = asyncHandler(async (req: Request, res: Response) =
   const transfer = await transferService.updateTransfer(
     req.params.id,
     {
+      ...detailsFromBody(req.body),
       quantity: req.body.quantity,
-      notes: req.body.notes,
-      reason: req.body.reason,
-      carrierName: req.body.carrierName,
-      vehicleNo: req.body.vehicleNo,
-      receiverName: req.body.receiverName,
-      transferDate: req.body.transferDate ? new Date(req.body.transferDate) : undefined,
-      estimatedArrival:
-        req.body.estimatedArrival === undefined
-          ? undefined
-          : req.body.estimatedArrival
-            ? new Date(req.body.estimatedArrival)
-            : null,
       productId: req.body.productId,
       fromBranchId: req.body.fromBranchId,
       toBranchId: req.body.toBranchId,
@@ -81,6 +108,36 @@ export const updateTransferStatus = asyncHandler(async (req: Request, res: Respo
   new ApiResponse(transfer, 'Transfer status updated').send(res);
 });
 
+export const updateTransferBill = asyncHandler(async (req: Request, res: Response) => {
+  const bill = await transferService.updateBill(
+    req.params.billNo,
+    {
+      ...detailsFromBody(req.body),
+      fromBranchId: req.body.fromBranchId,
+      toBranchId: req.body.toBranchId,
+      lines: req.body.lines,
+      addLines: req.body.addLines,
+      removeLineIds: req.body.removeLineIds,
+    },
+    req.user?.id,
+    actorContext(req),
+  );
+  new ApiResponse(bill, 'Transfer updated').send(res);
+});
+
+export const updateTransferBillStatus = asyncHandler(async (req: Request, res: Response) => {
+  const bill = await transferService.updateBillStatus(req.params.billNo, req.body.status, req.user?.id, {
+    ...actorContext(req),
+    lineIds: req.body.lineIds,
+  });
+  new ApiResponse(bill, 'Transfer status updated').send(res);
+});
+
+export const getTransferBill = asyncHandler(async (req: Request, res: Response) => {
+  const bill = await transferService.getBill(req.params.billNo);
+  new ApiResponse(bill, 'Transfer retrieved').send(res);
+});
+
 /** Parse list date filters — ISO timestamps or YYYY-MM-DD (calendar day). */
 function parseTransferListDate(raw: unknown, endOfDay: boolean): Date | undefined {
   if (raw == null || raw === '') return undefined;
@@ -94,7 +151,7 @@ function parseTransferListDate(raw: unknown, endOfDay: boolean): Date | undefine
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
-export const listTransfers = asyncHandler(async (req: Request, res: Response) => {
+function listParams(req: Request) {
   const query = req.query as any;
   const startDate = parseTransferListDate(query.startDate, false);
   const endDate = parseTransferListDate(query.endDate, true);
@@ -104,7 +161,7 @@ export const listTransfers = asyncHandler(async (req: Request, res: Response) =>
     incomingRaw === 1 ||
     incomingRaw === '1' ||
     incomingRaw === 'true';
-  const result = await transferService.listTransfers({
+  return {
     page: Number(query.page) || 1,
     limit: Number(query.limit) || 20,
     fromBranchId: query.fromBranchId,
@@ -118,7 +175,18 @@ export const listTransfers = asyncHandler(async (req: Request, res: Response) =>
     incomingOnly,
     sortBy: query.sortBy ? String(query.sortBy) : undefined,
     sortOrder: query.sortOrder === 'asc' || query.sortOrder === 'desc' ? query.sortOrder : undefined,
-  });
+  };
+}
+
+/** One row per bill — the Transfers screen. */
+export const listTransferBills = asyncHandler(async (req: Request, res: Response) => {
+  const result = await transferService.listBills(listParams(req));
+  new ApiResponse(result.data, 'Transfers retrieved', 200, true, result.meta).send(res);
+});
+
+/** One row per product line — exports. */
+export const listTransfers = asyncHandler(async (req: Request, res: Response) => {
+  const result = await transferService.listTransfers(listParams(req));
   new ApiResponse(result.data, 'Transfers retrieved', 200, true, result.meta).send(res);
 });
 

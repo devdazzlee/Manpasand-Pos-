@@ -609,6 +609,9 @@ model Transfer {
   to_branch       Branch         @relation("TransferTo", fields: [to_branch_id], references: [id])
   status          TransferStatus @default(PENDING)
   transfer_date   DateTime       @default(now())
+  /// Products sent together share one bill_no — that is "one transfer" for the user.
+  bill_no         String         @default(dbgenerated("(gen_random_uuid())::text"))
+  line_no         Int            @default(1)
   reference_no    String?        @unique
   reason          String?        @default("Stock Replenishment")
   carrier_name    String?
@@ -627,6 +630,7 @@ model Transfer {
   @@index([to_branch_id])
   @@index([status])
   @@index([transfer_date])
+  @@index([bill_no])
 }
 
 enum StockAdjustmentType {

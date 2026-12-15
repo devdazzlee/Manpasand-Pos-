@@ -117,10 +117,7 @@ const isBranchInventoryWrite = (req: Request) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return false;
   const path = apiPath(req);
   // Destination may Receive; sender may Cancel / edit qty on open transfers.
-  if (
-    req.method === 'PATCH' &&
-    (/^\/transfers\/[^/]+\/status$/.test(path) || /^\/transfers\/[^/]+$/.test(path))
-  ) {
+  if (req.method === 'PATCH' && /^\/transfers\/(bills\/)?[^/]+(\/status)?$/.test(path)) {
     return false;
   }
   return BRANCH_READONLY_INVENTORY_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));
