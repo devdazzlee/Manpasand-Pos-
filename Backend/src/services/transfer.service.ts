@@ -172,9 +172,43 @@ export class TransferService {
   }
 
   /**
-   * Correct quantity (and optional notes/reason) while stock is still in transit.
-   * Adjusts source on-hand by the difference; if destination was already credited
-   * (legacy transfers), adjusts destination too.
+   * Swap one stock effect of a transfer for another (quantities are signed:
+   * negative = left the branch). Same product and branch → one net movement.
+   */
+  private async replaceStockEffect(
+    tx: Prisma.TransactionClient,
+    before: { productId: string; branchId: string; qty: number },
+    after: { productId: string; branchId: string; qty: number },
+    meta: { referenceId: string; notes: string; userId?: string; movedReferenceType?: string },
+  ) {
+    const sameShelf = before.productId === after.productId && before.branchId === after.branchId;
+    const moves = sameShelf
+      ? [{ ...after, delta: asNumber(addDecimal(after.qty, -before.qty)), referenceType: 'transfer_edit' }]
+      : [
+          { ...before, delta: -before.qty, referenceType: 'transfer_edit' },
+          { ...after, delta: after.qty, referenceType: meta.movedReferenceType || 'transfer_edit' },
+        ];
+    for (const move of moves) {
+      if (move.delta === 0) continue;
+      await this.changeStock(tx, {
+        productId: move.productId,
+        branchId: move.branchId,
+        delta: move.delta,
+        movementType: move.delta < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN',
+        referenceId: meta.referenceId,
+        referenceType: move.referenceType,
+        notes: meta.notes,
+        userId: meta.userId,
+      });
+    }
+  }
+
+  /**
+   * Edit a transfer while its stock is still in transit: date, details,
+   * quantity, product or branches. Stock already left the source on create, so
+   * a change to quantity / product / branches moves it accordingly; if the
+   * destination was already credited (legacy transfers), that side moves too.
+   * Product and branches can only be changed by company-wide roles.
    */
   async updateTransfer(
     id: string,
@@ -185,22 +219,25 @@ export class TransferService {
       carrierName?: string | null;
       vehicleNo?: string | null;
       receiverName?: string | null;
+      transferDate?: Date;
+      estimatedArrival?: Date | null;
+      productId?: string;
+      fromBranchId?: string;
+      toBranchId?: string;
     },
     userId?: string,
     opts?: { actorBranchId?: string; isAdmin?: boolean },
   ) {
-    const hasQty = data.quantity != null;
-    const hasMeta =
-      data.notes !== undefined ||
-      data.reason !== undefined ||
-      data.carrierName !== undefined ||
-      data.vehicleNo !== undefined ||
-      data.receiverName !== undefined;
-    if (!hasQty && !hasMeta) {
+    if (Object.values(data).every((v) => v === undefined)) {
       throw new AppError(400, 'Nothing to update');
     }
-    if (hasQty && !(Number(data.quantity) > 0)) {
+    if (data.quantity != null && !(Number(data.quantity) > 0)) {
       throw new AppError(400, 'Quantity must be greater than 0');
+    }
+    // The stock has already left, so the date cannot be ahead of now
+    // (a few minutes of slack for a device clock that runs fast).
+    if (data.transferDate && data.transferDate.getTime() > Date.now() + 5 * 60 * 1000) {
+      throw new AppError(400, 'Transfer date cannot be in the future');
     }
 
     return prisma.$transaction(async (tx) => {
@@ -216,7 +253,7 @@ export class TransferService {
         );
       }
 
-      // Sender or destination may correct qty while in transit.
+      // Sender or destination may correct a transfer while in transit.
       // Company-wide roles (admin / warehouse / purchase) may edit any transfer.
       if (!opts?.isAdmin) {
         const onRoute =
@@ -231,49 +268,96 @@ export class TransferService {
         }
       }
 
-      const updateData: Prisma.TransferUpdateInput = {};
+      const before = {
+        productId: transfer.product_id,
+        fromBranchId: transfer.from_branch_id,
+        toBranchId: transfer.to_branch_id,
+        qty: asNumber(transfer.quantity),
+      };
+      const after = {
+        productId: data.productId ?? before.productId,
+        fromBranchId: data.fromBranchId ?? before.fromBranchId,
+        toBranchId: data.toBranchId ?? before.toBranchId,
+        qty: data.quantity != null ? asNumber(data.quantity) : before.qty,
+      };
+      const productChanged = after.productId !== before.productId;
+      const routeChanged =
+        after.fromBranchId !== before.fromBranchId || after.toBranchId !== before.toBranchId;
+
+      const updateData: Prisma.TransferUncheckedUpdateInput = {};
       if (data.notes !== undefined) updateData.notes = data.notes;
       if (data.reason !== undefined) updateData.reason = data.reason;
       if (data.carrierName !== undefined) updateData.carrier_name = data.carrierName;
       if (data.vehicleNo !== undefined) updateData.vehicle_no = data.vehicleNo;
       if (data.receiverName !== undefined) updateData.receiver_name = data.receiverName;
+      if (data.transferDate !== undefined) updateData.transfer_date = data.transferDate;
+      if (data.estimatedArrival !== undefined) updateData.estimated_arrival = data.estimatedArrival;
 
-      if (hasQty) {
-        const oldQty = asNumber(transfer.quantity);
-        const newQty = asNumber(data.quantity);
-        if (oldQty !== newQty) {
-          updateData.quantity = newQty;
-          const sourceDelta = addDecimal(oldQty, -newQty); // + when qty reduced (return to source)
-          if (asNumber(sourceDelta) !== 0) {
-            const ref = transfer.reference_no || transfer.id;
-            await this.changeStock(tx, {
-              productId: transfer.product_id,
-              branchId: transfer.from_branch_id,
-              delta: asNumber(sourceDelta),
-              movementType: asNumber(sourceDelta) < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN',
-              referenceId: transfer.id,
-              referenceType: 'transfer_edit',
-              notes: `Transfer qty corrected ${oldQty} → ${newQty} - ${ref}`,
-              userId,
-            });
+      const changes: string[] = [];
+      if (after.qty !== before.qty) changes.push(`qty ${before.qty} → ${after.qty}`);
+
+      if (productChanged || routeChanged) {
+        if (!opts?.isAdmin) {
+          throw new AppError(403, 'Only admin or warehouse can change the product or branches of a transfer');
+        }
+        if (after.fromBranchId === after.toBranchId) {
+          throw new AppError(400, 'Cannot transfer to the same location');
+        }
+        if (productChanged) {
+          const product = await tx.product.findUnique({
+            where: { id: after.productId },
+            select: { name: true },
+          });
+          if (!product) throw new AppError(404, 'Product not found');
+          changes.push(`product ${transfer.product.name} → ${product.name}`);
+        }
+        if (routeChanged) {
+          const names = new Map(
+            (
+              await tx.branch.findMany({
+                where: { id: { in: [after.fromBranchId, after.toBranchId] } },
+                select: { id: true, name: true },
+              })
+            ).map((b) => [b.id, b.name]),
+          );
+          if (!names.has(after.fromBranchId) || !names.has(after.toBranchId)) {
+            throw new AppError(404, 'Branch not found');
           }
-          const credited = await this.destinationCredited(tx, transfer.id, transfer.to_branch_id);
-          if (credited) {
-            const destDelta = addDecimal(newQty, -oldQty);
-            if (asNumber(destDelta) !== 0) {
-              const ref = transfer.reference_no || transfer.id;
-              await this.changeStock(tx, {
-                productId: transfer.product_id,
-                branchId: transfer.to_branch_id,
-                delta: asNumber(destDelta),
-                movementType: asNumber(destDelta) < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN',
-                referenceId: transfer.id,
-                referenceType: 'transfer_edit',
-                notes: `Transfer qty corrected at destination ${oldQty} → ${newQty} - ${ref}`,
-                userId,
-              });
-            }
+          if (after.fromBranchId !== before.fromBranchId) {
+            changes.push(`from ${transfer.from_branch.name} → ${names.get(after.fromBranchId)}`);
           }
+          if (after.toBranchId !== before.toBranchId) {
+            changes.push(`to ${transfer.to_branch.name} → ${names.get(after.toBranchId)}`);
+          }
+        }
+      }
+
+      if (changes.length) {
+        updateData.quantity = after.qty;
+        updateData.product_id = after.productId;
+        updateData.from_branch_id = after.fromBranchId;
+        updateData.to_branch_id = after.toBranchId;
+
+        const meta = {
+          referenceId: transfer.id,
+          notes: `Transfer corrected: ${changes.join(', ')} - ${transfer.reference_no || transfer.id}`,
+          userId,
+        };
+        const credited = await this.destinationCredited(tx, transfer.id, before.toBranchId);
+        await this.replaceStockEffect(
+          tx,
+          { productId: before.productId, branchId: before.fromBranchId, qty: -before.qty },
+          { productId: after.productId, branchId: after.fromBranchId, qty: -after.qty },
+          meta,
+        );
+        if (credited) {
+          await this.replaceStockEffect(
+            tx,
+            { productId: before.productId, branchId: before.toBranchId, qty: before.qty },
+            { productId: after.productId, branchId: after.toBranchId, qty: after.qty },
+            // 'transfer' marks the new destination as credited, so Receive won't add it twice.
+            { ...meta, movedReferenceType: 'transfer' },
+          );
         }
       }
 

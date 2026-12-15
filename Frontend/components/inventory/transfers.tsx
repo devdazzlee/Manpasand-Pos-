@@ -29,6 +29,7 @@ import {
   DetailSheetFooter,
   DetailSheetHeader,
 } from "@/components/ui/detail-sheet";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   Plus,
   Truck,
@@ -75,6 +76,7 @@ import { InventoryKpiGrid } from "@/components/inventory/stock-ops/inventory-kpi
 import { formatQty } from "@/components/inventory/stock-ops/export-utils";
 import { useLogoDataUri } from "@/hooks/use-logo-data-uri";
 import { TransferExportDialog } from "@/components/inventory/transfer-export-dialog";
+import { TRANSFER_REASONS, TransferEditDialog } from "@/components/inventory/transfer-edit-dialog";
 import { useScrollToTopOnPageChange } from "@/hooks/use-scroll-to-top-on-page-change";
 import {
   StockProductPicker,
@@ -218,14 +220,6 @@ function resolveTransferDateBounds(
   return { start, end };
 }
 
-const TRANSFER_REASONS = [
-  "Stock Replenishment",
-  "Branch Support",
-  "Damage Return",
-  "Seasonal Redistribution",
-  "Other",
-] as const;
-
 const DEFAULT_TRANSFER_FORM = {
   fromBranchId: "",
   toBranchId: "",
@@ -351,9 +345,6 @@ export function Transfers() {
   /** Sender cancel vs destination "Not received" — same CANCELLED status, different copy. */
   const [cancelMode, setCancelMode] = useState<"cancel" | "reject">("cancel");
   const [editTarget, setEditTarget] = useState<TransferRow | null>(null);
-  const [editQty, setEditQty] = useState("");
-  const [editNotes, setEditNotes] = useState("");
-  const [editSaving, setEditSaving] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
@@ -672,7 +663,7 @@ export function Transfers() {
     return !readOnly;
   };
 
-  // Edit qty while in transit — sender, destination, or admin / warehouse.
+  // Edit while in transit — sender, destination, or admin / warehouse.
   const canEditTransfer = (t: TransferRow) => {
     if (t.status !== "PENDING" && t.status !== "DISPATCHED") return false;
     if (companyOps && !readOnly) return true;
@@ -683,12 +674,6 @@ export function Transfers() {
       );
     }
     return !readOnly;
-  };
-
-  const openEditTransfer = (t: TransferRow) => {
-    setEditTarget(t);
-    setEditQty(String(Number(t.quantity) || ""));
-    setEditNotes(t.notes || "");
   };
 
   const showIncomingToReceive = useCallback(() => {
@@ -714,34 +699,12 @@ export function Transfers() {
     return () => window.removeEventListener(OPEN_TRANSFERS_TO_RECEIVE, applyFocus);
   }, [showIncomingToReceive]);
 
-  const saveEditTransfer = async () => {
-    if (!editTarget || !canEditTransfer(editTarget)) return;
-    const qty = Number(editQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      toast.error("Enter a quantity greater than 0");
-      return;
-    }
-    setEditSaving(true);
-    try {
-      const res = await apiClient.patch(`${API_BASE}/transfers/${editTarget.id}`, {
-        quantity: qty,
-        notes: editNotes.trim() || null,
-        ...(myBranchId ? { branchId: myBranchId } : {}),
-      });
-      toast.success("Transfer updated — quantity corrected");
-      setEditTarget(null);
-      fetchTransfers();
-      fetchStockLevels();
-      void refreshIncomingTransfers({ silent: true });
-      const updated = res.data?.data;
-      if (detailRow?.id === editTarget.id) {
-        setDetailRow(updated || { ...detailRow, quantity: qty, notes: editNotes.trim() || null });
-      }
-    } catch (e: any) {
-      toast.error(e?.response?.data?.message || "Failed to update transfer");
-    } finally {
-      setEditSaving(false);
-    }
+  const handleTransferSaved = (updated?: TransferRow) => {
+    setEditTarget(null);
+    fetchTransfers();
+    fetchStockLevels();
+    void refreshIncomingTransfers({ silent: true });
+    if (updated && detailRow?.id === updated.id) setDetailRow(updated);
   };
 
   const updateStatus = async (id: string, status: string) => {
@@ -905,11 +868,11 @@ export function Transfers() {
               <DropdownMenuContent align="end" className="w-48">
                 {showEdit ? (
                   <DropdownMenuItem
-                    onClick={() => openEditTransfer(t)}
+                    onClick={() => setEditTarget(t)}
                     className="gap-2"
                   >
                     <Pencil className="h-3.5 w-3.5 text-amber-600" />
-                    Edit quantity
+                    Edit transfer
                   </DropdownMenuItem>
                 ) : null}
                 {showEdit && (showReject || showCancel) ? <DropdownMenuSeparator /> : null}
@@ -2002,10 +1965,16 @@ export function Transfers() {
                 <div className="rounded-lg border border-gray-100 p-2.5">
                   <p className="text-[10px] uppercase text-gray-400">Carrier</p>
                   <p className="text-xs font-medium mt-1 line-clamp-2">
-                    {detailRow.carrier_name || "—"}
+                    {[detailRow.carrier_name, detailRow.vehicle_no].filter(Boolean).join(" · ") || "—"}
                   </p>
                 </div>
               </div>
+
+              {detailRow.estimated_arrival ? (
+                <p className="text-xs text-gray-600">
+                  Expected arrival: {format(new Date(detailRow.estimated_arrival), "dd MMM yyyy")}
+                </p>
+              ) : null}
 
               {detailRow.notes ? (
                 <p className="text-xs text-gray-600 leading-relaxed">
@@ -2026,94 +1995,38 @@ export function Transfers() {
         </DetailSheetFooter>
       </DetailSheet>
 
-      {/* Edit quantity (in-transit only) */}
-      {editTarget ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
-            <div className="flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-50 text-amber-700">
-                <Pencil className="h-5 w-5" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-base font-semibold text-slate-900">Edit transfer quantity</h3>
-                <p className="mt-1 text-sm text-slate-600">
-                  Correct the qty if it was entered wrong. Source stock updates by the difference (works on sender or receiver before Receive).
-                </p>
-                <p className="mt-2 truncate text-sm font-medium text-slate-900">
-                  {editTarget.product?.name || "Product"}
-                </p>
-                <p className="text-xs text-slate-500">
-                  {editTarget.from_branch?.name || "—"} → {editTarget.to_branch?.name || "—"}
-                  {editTarget.reference_no ? ` · ${editTarget.reference_no}` : ""}
-                </p>
-                <div className="mt-4 space-y-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="edit-transfer-qty">Quantity</Label>
-                    <Input
-                      id="edit-transfer-qty"
-                      type="number"
-                      min="0.001"
-                      step="any"
-                      inputMode="decimal"
-                      value={editQty}
-                      onChange={(e) => setEditQty(e.target.value)}
-                      className="h-10 tabular-nums"
-                      autoFocus
-                    />
-                    <p className="text-[11px] text-slate-500">
-                      Current: {formatQty(Number(editTarget.quantity) || 0)}
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="edit-transfer-notes">Notes (optional)</Label>
-                    <Textarea
-                      id="edit-transfer-notes"
-                      value={editNotes}
-                      onChange={(e) => setEditNotes(e.target.value)}
-                      rows={2}
-                      placeholder="Why was qty corrected?"
-                      className="resize-none text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={editSaving}
-                onClick={() => setEditTarget(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                className="bg-amber-600 text-white hover:bg-amber-700"
-                disabled={editSaving}
-                onClick={() => void saveEditTransfer()}
-              >
-                {editSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Save quantity
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {/* Edit (in-transit only) */}
+      <TransferEditDialog
+        transfer={editTarget}
+        branches={branches}
+        products={products}
+        productsLoading={productsLoading}
+        canChangeRoute={companyOps && !readOnly}
+        actingBranchId={myBranchId}
+        onClose={() => setEditTarget(null)}
+        onSaved={handleTransferSaved}
+      />
 
       {/* Cancel / Not received confirmation */}
       {cancelTarget ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (open || statusBusyId === cancelTarget.id) return;
+            setCancelTarget(null);
+            setCancelMode("cancel");
+          }}
+        >
+          <DialogContent className="block rounded-xl p-5 sm:max-w-md">
             <div className="flex items-start gap-3">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600">
                 <X className="h-5 w-5" />
               </span>
               <div className="min-w-0">
-                <h3 className="text-base font-semibold text-slate-900">
+                <DialogTitle className="pr-6 text-base font-semibold text-slate-900">
                   {cancelMode === "reject" ? "Mark as not received?" : "Cancel this transfer?"}
-                </h3>
-                <p className="mt-1 text-sm text-slate-600">
+                </DialogTitle>
+                <DialogDescription className="mt-1 text-sm text-slate-600">
                   {cancelMode === "reject" ? (
                     <>
                       You did not get this stock.{" "}
@@ -2128,7 +2041,7 @@ export function Transfers() {
                       <span className="font-medium text-slate-900">{cancelTarget.from_branch?.name || "the source branch"}</span>. This can&apos;t be undone.
                     </>
                   )}
-                </p>
+                </DialogDescription>
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
@@ -2156,8 +2069,8 @@ export function Transfers() {
                 {cancelMode === "reject" ? "Not received" : "Cancel transfer"}
               </Button>
             </div>
-          </div>
-        </div>
+          </DialogContent>
+        </Dialog>
       ) : null}
     </div>
   );

@@ -38,11 +38,25 @@ export const updateTransferSchema = z.object({
       carrierName: z.string().nullable().optional(),
       vehicleNo: z.string().nullable().optional(),
       receiverName: z.string().nullable().optional(),
+      transferDate: z.string().datetime({ offset: true, message: 'Enter a valid transfer date' }).optional(),
+      estimatedArrival: z
+        .string()
+        .datetime({ offset: true, message: 'Enter a valid arrival date' })
+        .nullable()
+        .optional(),
+      productId: z.string().min(1).optional(),
+      fromBranchId: z.string().min(1).optional(),
+      toBranchId: z.string().min(1).optional(),
       branchId: z.string().optional(),
     })
     .refine(
       (b) =>
         b.quantity != null ||
+        b.transferDate !== undefined ||
+        b.estimatedArrival !== undefined ||
+        b.productId !== undefined ||
+        b.fromBranchId !== undefined ||
+        b.toBranchId !== undefined ||
         b.notes !== undefined ||
         b.reason !== undefined ||
         b.carrierName !== undefined ||

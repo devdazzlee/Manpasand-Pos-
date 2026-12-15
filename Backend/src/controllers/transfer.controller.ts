@@ -53,6 +53,16 @@ export const updateTransfer = asyncHandler(async (req: Request, res: Response) =
       carrierName: req.body.carrierName,
       vehicleNo: req.body.vehicleNo,
       receiverName: req.body.receiverName,
+      transferDate: req.body.transferDate ? new Date(req.body.transferDate) : undefined,
+      estimatedArrival:
+        req.body.estimatedArrival === undefined
+          ? undefined
+          : req.body.estimatedArrival
+            ? new Date(req.body.estimatedArrival)
+            : null,
+      productId: req.body.productId,
+      fromBranchId: req.body.fromBranchId,
+      toBranchId: req.body.toBranchId,
     },
     req.user?.id,
     ctx,

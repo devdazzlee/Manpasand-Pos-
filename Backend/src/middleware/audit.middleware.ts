@@ -29,6 +29,7 @@ const RULES: Rule[] = [
   { method: 'POST', pattern: /^\/stock-adjustments/, action: 'inventory.adjust', category: 'inventory', entity: 'stock_adjustment', summary: ({ body }) => `Stock adjustment${body?.adjustment_category ? ` (${body.adjustment_category})` : ''}${body?.reason ? ` — ${body.reason}` : ''}` },
   { method: 'POST', pattern: /^\/stock-assemblies/, action: 'inventory.assemble', category: 'inventory', entity: 'stock_assembly', summary: ({ body, result }) => `Assembled ${body?.finishedQuantity || result?.finished_quantity || ''} × product from ${(body?.components || []).length || result?.lines?.length || 0} component(s)` },
   { method: 'POST', pattern: /^\/transfers/, action: 'inventory.transfer', category: 'inventory', entity: 'transfer', summary: () => 'Stock transfer' },
+  { method: 'PATCH', pattern: /^\/transfers\/[^/]+$/, action: 'inventory.transfer_edit', category: 'inventory', entity: 'transfer', summary: ({ body, result }) => `Edited transfer ${result?.reference_no || ''}: ${Object.keys(body || {}).filter((k) => k !== 'branchId').join(', ')}` },
   { method: 'POST', pattern: /^\/stock-out/, action: 'inventory.stock_out', category: 'inventory', entity: 'stock_out', summary: () => 'Stock out' },
   { method: 'POST', pattern: /^\/purchases/, action: 'purchase.receive', category: 'suppliers', entity: 'purchase', summary: () => 'Stock in / goods received' },
   // Cash register

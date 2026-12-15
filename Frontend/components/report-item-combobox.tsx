@@ -35,6 +35,8 @@ export function ReportItemCombobox({
   searchPlaceholder = "Search items…",
   allLabel = "All items",
   className,
+  allowAll = true,
+  modal = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -45,6 +47,10 @@ export function ReportItemCombobox({
   searchPlaceholder?: string;
   allLabel?: string;
   className?: string;
+  /** Show the "All items" choice (filters). Off when one item must be picked. */
+  allowAll?: boolean;
+  /** Set when used inside a dialog, so the list can be scrolled. */
+  modal?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -64,6 +70,7 @@ export function ReportItemCombobox({
 
   return (
     <Popover
+      modal={modal}
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
@@ -103,17 +110,19 @@ export function ReportItemCombobox({
               <>
                 <CommandEmpty>{emptyText}</CommandEmpty>
                 <CommandGroup>
-                  <CommandItem
-                    value="all"
-                    onSelect={() => {
-                      onChange("all");
-                      setOpen(false);
-                      setQuery("");
-                    }}
-                  >
-                    <Check className={cn("mr-2 h-4 w-4", value === "all" ? "opacity-100" : "opacity-0")} />
-                    {allLabel}
-                  </CommandItem>
+                  {allowAll ? (
+                    <CommandItem
+                      value="all"
+                      onSelect={() => {
+                        onChange("all");
+                        setOpen(false);
+                        setQuery("");
+                      }}
+                    >
+                      <Check className={cn("mr-2 h-4 w-4", value === "all" ? "opacity-100" : "opacity-0")} />
+                      {allLabel}
+                    </CommandItem>
+                  ) : null}
                   {filtered.map((item) => (
                     <CommandItem
                       key={item.id}
