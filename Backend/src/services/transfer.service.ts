@@ -357,11 +357,13 @@ export class TransferService {
   }
 
   /**
-   * Edit a bill while any of its stock is still in transit. Date and details
-   * apply to every product; lines can be corrected, added or removed. Stock
-   * already left the source on create, so quantity / product / branch changes
-   * move it accordingly (and the destination side for legacy transfers that
-   * were credited at creation). Products and branches: company-wide roles only.
+   * Edit a bill, also after it is received (only cancelled bills are closed).
+   * Date and details apply to every product; lines can be corrected, added or
+   * removed. Stock already left the source on create, so quantity / product /
+   * branch changes move it there; products already received (or legacy lines
+   * credited at creation) are corrected at the destination too. A product
+   * added later is in transit until received. Products and branches:
+   * company-wide roles only.
    */
   async updateBill(billNo: string, data: TransferBillEdit, userId?: string, opts?: Actor) {
     const { fromBranchId, toBranchId, lines: lineEdits = [], addLines = [], removeLineIds = [], ...details } = data;
@@ -383,24 +385,21 @@ export class TransferService {
     await prisma.$transaction(async (tx) => {
       const lines = await this.lockBill(tx, billNo);
       const bill = lines[0];
-      if (!lines.some(isOpen)) {
-        throw new AppError(
-          400,
-          'Only in-transit transfers can be edited. Cancel and recreate after receive if needed.',
-        );
+      if (lines.every((l) => l.status === 'CANCELLED')) {
+        throw new AppError(400, 'A cancelled transfer cannot be edited');
       }
       this.assertOnRoute(bill, opts, 'edit this transfer');
 
-      const openLine = (id: string) => {
+      const activeLine = (id: string) => {
         const line = lines.find((l) => l.id === id);
         if (!line) throw new AppError(404, 'Product line not found on this transfer');
-        if (!isOpen(line)) {
-          throw new AppError(400, `${line.product.name} is already ${line.status.toLowerCase()} and can't be changed`);
+        if (line.status === 'CANCELLED') {
+          throw new AppError(400, `${line.product.name} was taken off this transfer and can't be changed`);
         }
         return line;
       };
-      const removed = new Set(removeLineIds.map((id) => openLine(id).id));
-      const edits = lineEdits.filter((e) => !removed.has(e.id)).map((e) => ({ ...e, line: openLine(e.id) }));
+      const removed = new Set(removeLineIds.map((id) => activeLine(id).id));
+      const edits = lineEdits.filter((e) => !removed.has(e.id)).map((e) => ({ ...e, line: activeLine(e.id) }));
       const productEdits = edits.filter((e) => e.productId && e.productId !== e.line.product_id);
 
       const route = {
@@ -416,9 +415,6 @@ export class TransferService {
       if (route.fromBranchId === route.toBranchId) {
         throw new AppError(400, 'Cannot transfer to the same location');
       }
-      if (routeChanged && lines.some((l) => l.status === 'RECEIVED')) {
-        throw new AppError(400, 'Some products are already received, so the branches can no longer be changed');
-      }
       if (!addLines.length && !lines.some((l) => l.status !== 'CANCELLED' && !removed.has(l.id))) {
         throw new AppError(400, 'Keep at least one product, or cancel the transfer instead');
       }
@@ -428,11 +424,12 @@ export class TransferService {
         ...addLines.map((l) => l.productId),
       ]);
 
+      // A received product taken off goes back to the source and out of the destination.
       for (const id of removed) {
-        await this.setLineStatus(tx, openLine(id), 'CANCELLED', userId, 'Removed from transfer');
+        await this.setLineStatus(tx, activeLine(id), 'CANCELLED', userId, 'Removed from transfer');
       }
 
-      for (const line of lines.filter((l) => isOpen(l) && !removed.has(l.id))) {
+      for (const line of lines.filter((l) => l.status !== 'CANCELLED' && !removed.has(l.id))) {
         const edit = edits.find((e) => e.id === line.id);
         const before = asNumber(line.quantity);
         const after = { productId: edit?.productId ?? line.product_id, qty: edit?.quantity ?? before };

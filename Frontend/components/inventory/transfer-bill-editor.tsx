@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
-import { ArrowRight, Loader2, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowRight, Info, Loader2, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,7 +24,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { ReportItemCombobox, type ReportItemOption } from "@/components/report-item-combobox";
 import { formatQty } from "@/components/inventory/stock-ops/export-utils";
 import {
-  StatusPill,
   TRANSFER_REASONS,
   isOpen,
   plural,
@@ -133,7 +132,13 @@ export function TransferBillEditor({
   const corrected = kept.filter(qtyChanged);
   const detailsChanged = (Object.keys(details) as (keyof Details)[]).some(changed);
   const dirty = detailsChanged || added.length + removed.length + corrected.length > 0;
-  const canMoveBranches = canChangeProducts && !lines.some((l) => l.received);
+  const nameOf = (id: string, fallback: string) => branches.find((b) => b.id === id)?.name ?? fallback;
+  const fromName = nameOf(details.fromBranchId, bill.from_branch.name);
+  const toName = nameOf(details.toBranchId, bill.to_branch.name);
+  // Corrections to stock that already arrived also change the receiving branch.
+  const touchesReceived =
+    lines.some((l) => l.received && (l.removed || qtyChanged(l))) ||
+    (lines.some((l) => l.received) && (changed("fromBranchId") || changed("toBranchId")));
   const reasons = [
     ...(initial.reason && !TRANSFER_REASONS.some((r) => r === initial.reason) ? [initial.reason] : []),
     ...TRANSFER_REASONS,
@@ -160,7 +165,7 @@ export function TransferBillEditor({
   };
 
   const save = async () => {
-    const bad = kept.find((l) => !l.received && !(Number(l.quantity) > 0));
+    const bad = kept.find((l) => !(Number(l.quantity) > 0));
     if (bad) return toast.error(`Enter a quantity greater than 0 for ${bad.name}`);
     if (!details.date) return toast.error("Choose the transfer date and time");
     if (changed("date") && new Date(details.date).getTime() > Date.now()) {
@@ -200,7 +205,7 @@ export function TransferBillEditor({
   const branchSelect = (key: "fromBranchId" | "toBranchId", label: string, other: string) => (
     <div className="min-w-0 space-y-1.5">
       <Label htmlFor={`edit-transfer-${key}`}>{label}</Label>
-      <Select value={details[key]} onValueChange={(v) => set({ [key]: v })} disabled={!canMoveBranches}>
+      <Select value={details[key]} onValueChange={(v) => set({ [key]: v })} disabled={!canChangeProducts}>
         <SelectTrigger id={`edit-transfer-${key}`} className="h-10 bg-white">
           <SelectValue placeholder={key === "fromBranchId" ? bill.from_branch.name : bill.to_branch.name} />
         </SelectTrigger>
@@ -255,12 +260,8 @@ export function TransferBillEditor({
                 <ArrowRight className="mb-3 hidden h-4 w-4 text-slate-400 sm:block" />
                 {branchSelect("toBranchId", "To branch", details.fromBranchId)}
               </div>
-              {!canMoveBranches ? (
-                <p className="mt-1.5 text-xs text-slate-500">
-                  {canChangeProducts
-                    ? "Some products are already received, so the branches are locked."
-                    : "Only admin or warehouse can change the branches."}
-                </p>
+              {!canChangeProducts ? (
+                <p className="mt-1.5 text-xs text-slate-500">Only admin or warehouse can change the branches.</p>
               ) : null}
             </div>
             <div className="min-w-0 space-y-1.5">
@@ -348,24 +349,26 @@ export function TransferBillEditor({
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-400">
                     {line.removed ? (
-                      <span className="text-rose-700">Will be removed, stock goes back</span>
+                      <span className="text-rose-700">
+                        Will be removed: stock goes back to {fromName}
+                        {line.received ? ` and comes off ${toName}` : ""}
+                      </span>
                     ) : !line.id ? (
-                      <span className="font-medium text-emerald-700">New</span>
-                    ) : qtyChanged(line) ? (
-                      <span className="text-amber-700">Was {formatQty(line.savedQuantity)}</span>
+                      <span className="font-medium text-emerald-700">New · in transit until {toName} receives it</span>
                     ) : (
-                      line.sku
+                      <>
+                        {line.received ? <span className="font-medium text-emerald-700">Received</span> : null}
+                        {line.received && (qtyChanged(line) || line.sku) ? " · " : null}
+                        {qtyChanged(line) ? (
+                          <span className="text-amber-700">Was {formatQty(line.savedQuantity)}</span>
+                        ) : (
+                          line.sku
+                        )}
+                      </>
                     )}
                   </p>
                 </div>
-                {line.received ? (
-                  <>
-                    <span className="text-sm font-semibold tabular-nums text-slate-900">
-                      {formatQty(line.savedQuantity)} {line.unit}
-                    </span>
-                    <StatusPill status="RECEIVED" />
-                  </>
-                ) : line.removed ? (
+                {line.removed ? (
                   <Button type="button" variant="outline" size="sm" onClick={() => setLine(i, { removed: false })}>
                     <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
                     Undo
@@ -411,6 +414,12 @@ export function TransferBillEditor({
               </li>
             ))}
           </ul>
+          {touchesReceived ? (
+            <p className="flex items-start gap-2 border-t border-blue-100 bg-blue-50 px-4 py-2.5 text-xs text-blue-900">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              Some products were already received, so their stock is corrected at {toName} too.
+            </p>
+          ) : null}
           {canChangeProducts ? (
             <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-3">
               <ReportItemCombobox

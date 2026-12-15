@@ -588,8 +588,13 @@ export function Transfers() {
 
   const canDispatchTransfer = (t: TransferBill) => t.status === "PENDING" && canCancelTransfer(t);
 
-  // Edit while in transit — sender, destination, or admin / warehouse.
-  const canEditTransfer = (t: TransferBill) => canCancelTransfer(t) || canReceiveTransfer(t);
+  // Sender, destination, or admin / warehouse may correct a transfer, also after it is received.
+  const canEditTransfer = (t: TransferBill) => {
+    if (t.status === "CANCELLED") return false;
+    if (companyOps && !readOnly) return true;
+    if (myBranchId) return t.from_branch_id === myBranchId || t.to_branch_id === myBranchId;
+    return !readOnly;
+  };
 
   const showIncomingToReceive = useCallback(() => {
     if (!myBranchId) {
