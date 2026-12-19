@@ -179,15 +179,26 @@ function listParams(req: Request) {
 }
 
 /** One row per bill — the Transfers screen. */
+function incomingMetaForActor(req: Request, meta: { incomingToReceive?: number; [k: string]: unknown }, branchId?: string) {
+  const ctx = actorContext(req);
+  // Branch tills only see their own incoming bills. Company ops on All branches see every waiting bill.
+  if (!ctx.isAdmin && !branchId && !ctx.actorBranchId) {
+    return { ...meta, incomingToReceive: 0 };
+  }
+  return meta;
+}
+
 export const listTransferBills = asyncHandler(async (req: Request, res: Response) => {
-  const result = await transferService.listBills(listParams(req));
-  new ApiResponse(result.data, 'Transfers retrieved', 200, true, result.meta).send(res);
+  const params = listParams(req);
+  const result = await transferService.listBills(params);
+  new ApiResponse(result.data, 'Transfers retrieved', 200, true, incomingMetaForActor(req, result.meta, params.branchId)).send(res);
 });
 
 /** One row per product line — exports. */
 export const listTransfers = asyncHandler(async (req: Request, res: Response) => {
-  const result = await transferService.listTransfers(listParams(req));
-  new ApiResponse(result.data, 'Transfers retrieved', 200, true, result.meta).send(res);
+  const params = listParams(req);
+  const result = await transferService.listTransfers(params);
+  new ApiResponse(result.data, 'Transfers retrieved', 200, true, incomingMetaForActor(req, result.meta, params.branchId)).send(res);
 });
 
 export const getTransferById = asyncHandler(async (req: Request, res: Response) => {

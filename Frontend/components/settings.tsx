@@ -1,7 +1,14 @@
 "use client"
 
 import { useState } from "react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import {
+  ensurePushSubscription,
+  iosNeedsHomeScreen,
+  requestNotificationPermissionFromGesture,
+  sendTestPushNotification,
+} from "@/lib/push-notifications"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -209,6 +216,39 @@ export function Settings() {
                 <span>Notifications</span>
               </h3>
               <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <Label>Transfer alerts (desktop & mobile)</Label>
+                    <p className="text-xs text-gray-500">OS notifications on this computer or phone</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8"
+                    onClick={async () => {
+                      if (iosNeedsHomeScreen()) {
+                        toast.error("On iPhone: Safari → Share → Add to Home Screen, open that icon, then Enable.");
+                        return;
+                      }
+                      const permission = await requestNotificationPermissionFromGesture();
+                      if (permission !== "granted") {
+                        toast.error("Notifications are blocked in the browser / phone settings");
+                        return;
+                      }
+                      const status = await ensurePushSubscription({ requestPermission: false });
+                      if (status === "granted") {
+                        try { await sendTestPushNotification(); } catch { /* ignore */ }
+                        toast.success("Transfer notifications enabled on this device");
+                      } else if (status === "denied") {
+                        toast.error("Notifications are blocked in the browser / phone settings");
+                      } else {
+                        toast.error("Could not enable notifications on this device");
+                      }
+                    }}
+                  >
+                    Enable
+                  </Button>
+                </div>
                 <div className="flex items-center justify-between">
                   <Label htmlFor="emailNotifications">Email Notifications</Label>
                   <Switch

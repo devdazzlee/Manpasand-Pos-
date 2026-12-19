@@ -7,6 +7,7 @@ import apiClient from "@/lib/apiClient";
 import { API_BASE } from "@/config/constants";
 import { getActiveBranchScope } from "@/lib/branch-scope";
 import { getSession } from "@/lib/session";
+import { getCompanyInventoryOps } from "@/lib/role-utils";
 
 export const OPEN_TRANSFERS_TO_RECEIVE = "manpasand:open-transfers-to-receive";
 export const TRANSFERS_FOCUS_KEY = "transfersFocus";
@@ -71,7 +72,9 @@ export function setIncomingTransferIncreaseHandler(handler: OnIncrease | null) {
 export async function refreshIncomingTransfers(opts?: { silent?: boolean }) {
   if (inFlight) return incomingCount;
   const branchId = resolveIncomingBranchId();
-  if (!branchId) {
+  const companyOps = getCompanyInventoryOps();
+  // Branch tills need a branch. Admin / warehouse on All branches still get company-wide counts.
+  if (!branchId && !companyOps) {
     if (incomingCount !== 0) {
       incomingCount = 0;
       previousCount = 0;
@@ -84,8 +87,8 @@ export async function refreshIncomingTransfers(opts?: { silent?: boolean }) {
 
   inFlight = true;
   try {
-    const res = await apiClient.get(`${API_BASE}/transfers`, {
-      params: { page: 1, limit: 1, branchId },
+    const res = await apiClient.get(`${API_BASE}/transfers/bills`, {
+      params: { page: 1, limit: 1, branchId: branchId || "" },
     });
     const next = Number(res.data?.meta?.incomingToReceive ?? 0);
     const primed = previousCount >= 0;

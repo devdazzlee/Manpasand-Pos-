@@ -148,7 +148,14 @@ export class PushService {
         includeAdmins: opts.includeAdmins,
         excludeUserId: opts.excludeUserId,
       });
-      return await this.sendToUserIds(ids, opts.payload);
+      const result = await this.sendToUserIds(ids, opts.payload);
+      if (!result.sent) {
+        console.warn('[push] notifyInventory sent 0', {
+          recipients: ids.length,
+          title: opts.payload.title,
+        });
+      }
+      return result;
     } catch (err) {
       console.warn('[push] notifyInventory failed', (err as Error).message);
       return { sent: 0, failed: 0 };

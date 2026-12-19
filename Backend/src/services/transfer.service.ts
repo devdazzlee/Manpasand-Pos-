@@ -667,12 +667,14 @@ export class TransferService {
     return where;
   }
 
-  /** Bills with stock waiting to be received at a branch. */
+  /** Bills with stock waiting to be received. No branchId = company-wide (admin / warehouse). */
   private async countBillsToReceive(branchId?: string) {
-    if (!branchId) return 0;
     const bills = await prisma.transfer.groupBy({
       by: ['bill_no'],
-      where: { to_branch_id: branchId, status: 'DISPATCHED' },
+      where: {
+        status: 'DISPATCHED',
+        ...(branchId ? { to_branch_id: branchId } : {}),
+      },
     });
     return bills.length;
   }

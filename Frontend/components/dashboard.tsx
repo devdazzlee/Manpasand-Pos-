@@ -25,6 +25,7 @@ import {
   ensurePushSubscription,
   showLocalInventoryNotification,
 } from "@/lib/push-notifications";
+import { NotificationEnableBanner } from "@/components/notification-enable-banner";
 
 import { CustomerHub } from "@/components/customer-hub/customer-hub";
 import { Reports } from "@/components/reports";
@@ -189,7 +190,9 @@ export function Dashboard({ onLogout }: DashboardProps) {
       }
     };
 
-    void ensurePushSubscription();
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      void ensurePushSubscription();
+    }
 
     startIncomingTransferPoll();
     setIncomingTransferIncreaseHandler((next, delta) => {
@@ -197,11 +200,13 @@ export function Dashboard({ onLogout }: DashboardProps) {
         delta === 1
           ? "1 new stock transfer is waiting for you"
           : `${delta} new stock transfers are waiting for you`;
-      showLocalInventoryNotification(
-        "Stock arriving",
-        `${label} · ${next} total to receive`,
-        "/?tab=transfers",
-      );
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+        showLocalInventoryNotification(
+          "Stock arriving",
+          `${label} · ${next} total to receive`,
+          "/?tab=transfers",
+        );
+      }
       toast.message("Stock arriving", {
         id: "incoming-transfers",
         description: `${label} · ${next} total to receive`,
@@ -456,6 +461,7 @@ export function Dashboard({ onLogout }: DashboardProps) {
   return (
     <div className="flex min-h-dvh bg-gray-50 lg:h-dvh lg:max-h-dvh lg:overflow-hidden">
       <ApprovalDialogHost />
+      <NotificationEnableBanner />
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}

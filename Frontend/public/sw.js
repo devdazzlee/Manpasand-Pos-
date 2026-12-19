@@ -1,8 +1,8 @@
-/* Manpasand POS — lightweight shell service worker (Sarwat-style offline till).
- * next-pwa is skipped on VPS builds; this file keeps HTML/JS/CSS available offline
- * after the till has been opened online once.
+/* Manpasand POS — shell service worker + Web Push.
+ * VPS builds skip next-pwa, so this file must handle push + notificationclick
+ * itself. Cache keeps the till usable after the first online open.
  */
-const CACHE = "manpasand-pos-shell-v1";
+const CACHE = "manpasand-pos-shell-v2";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -26,14 +26,13 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Never cache API — outbox + http_cache handle data.
   if (url.pathname.includes("/api/")) return;
 
   event.respondWith(
     fetch(req)
       .then((res) => {
         const copy = res.clone();
-        if (res.ok && (url.origin === self.location.origin)) {
+        if (res.ok && url.origin === self.location.origin) {
           caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => undefined);
         }
         return res;
@@ -46,5 +45,61 @@ self.addEventListener("fetch", (event) => {
         }
         return Response.error();
       }),
+  );
+});
+
+self.addEventListener("push", (event) => {
+  let data = {
+    title: "MANPASAND POS",
+    body: "Stock transfer update",
+    url: "/?tab=transfers",
+    tag: "manpasand-transfer",
+  };
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      data = { ...data, ...parsed };
+    }
+  } catch {
+    try {
+      data.body = event.data ? event.data.text() : data.body;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(data.title || "MANPASAND POS", {
+      body: data.body || "",
+      icon: "/icons/icon-192x192.png",
+      badge: "/icons/icon-96x96.png",
+      tag: data.tag || "manpasand-transfer",
+      data: { url: data.url || "/?tab=transfers" },
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [180, 80, 180],
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || "/?tab=transfers";
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ("focus" in client) {
+          if ("navigate" in client) {
+            try {
+              client.navigate(target);
+            } catch {
+              /* iOS may not support navigate */
+            }
+          }
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) return clients.openWindow(target);
+    }),
   );
 });

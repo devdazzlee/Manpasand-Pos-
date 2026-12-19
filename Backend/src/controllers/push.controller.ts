@@ -32,3 +32,17 @@ export const unsubscribePush = asyncHandler(async (req: Request, res: Response) 
   await pushService.removeSubscription(req.user!.id, endpoint);
   new ApiResponse(null, 'Push subscription removed').send(res);
 });
+
+export const testPush = asyncHandler(async (req: Request, res: Response) => {
+  const result = await pushService.sendToUserIds([req.user!.id], {
+    title: 'MANPASAND POS alerts on',
+    body: 'You will get stock transfer notifications on this device.',
+    url: '/?tab=transfers',
+    tag: 'manpasand-push-test',
+    type: 'general',
+  });
+  if (!result.sent) {
+    throw new AppError(400, 'No push subscription saved for this device yet');
+  }
+  new ApiResponse(result, 'Test notification sent').send(res);
+});

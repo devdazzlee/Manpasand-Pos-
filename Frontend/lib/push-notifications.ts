@@ -1,5 +1,6 @@
 /**
  * Web Push for stock transfer / stock-in alerts (desktop + Android + installed iOS PWA).
+ * iOS and Chrome require a user tap before Notification.requestPermission().
  */
 
 import apiClient from "@/lib/apiClient";
@@ -14,21 +15,77 @@ function urlBase64ToUint8Array(base64String: string) {
   return out;
 }
 
-export function pushSupported() {
+export function isIosDevice() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const iPadOs = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  return /iPad|iPhone|iPod/.test(ua) || iPadOs;
+}
+
+export function isStandalonePwa() {
+  if (typeof window === "undefined") return false;
   return (
-    typeof window !== "undefined" &&
+    window.matchMedia("(display-mode: standalone)").matches ||
+    Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone)
+  );
+}
+
+/** iOS Web Push only works after Add to Home Screen (iOS 16.4+). */
+export function iosNeedsHomeScreen() {
+  return isIosDevice() && !isStandalonePwa();
+}
+
+export function pushSupported() {
+  if (typeof window === "undefined") return false;
+  if (iosNeedsHomeScreen()) return false;
+  return (
     "Notification" in window &&
     "serviceWorker" in navigator &&
     "PushManager" in window
   );
 }
 
-export async function ensurePushSubscription(): Promise<"granted" | "denied" | "unsupported" | "error"> {
+export function getNotificationPermission(): NotificationPermission | "unsupported" {
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  return Notification.permission;
+}
+
+async function getPushRegistration() {
+  const existing = await navigator.serviceWorker.getRegistration();
+  const reg = existing || (await navigator.serviceWorker.register("/sw.js"));
+  await navigator.serviceWorker.ready;
+  try {
+    await reg.update();
+  } catch {
+    /* ignore */
+  }
+  return reg;
+}
+
+/** Must run as the first await in a tap handler — iOS drops permission otherwise. */
+export async function requestNotificationPermissionFromGesture(): Promise<NotificationPermission | "unsupported"> {
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  if (Notification.permission === "granted" || Notification.permission === "denied") {
+    return Notification.permission;
+  }
+  return Notification.requestPermission();
+}
+
+/**
+ * Subscribe this browser/PWA and save the endpoint for the signed-in user.
+ * Pass `requestPermission: true` only from a click/tap handler.
+ */
+export async function ensurePushSubscription(opts?: {
+  requestPermission?: boolean;
+}): Promise<"granted" | "denied" | "unsupported" | "error" | "prompt"> {
+  if (iosNeedsHomeScreen()) return "unsupported";
   if (!pushSupported()) return "unsupported";
   try {
     let permission = Notification.permission;
     if (permission === "default") {
-      permission = await Notification.requestPermission();
+      if (!opts?.requestPermission) return "prompt";
+      permission = await requestNotificationPermissionFromGesture();
+      if (permission === "unsupported") return "unsupported";
     }
     if (permission !== "granted") return permission === "denied" ? "denied" : "error";
 
@@ -36,10 +93,7 @@ export async function ensurePushSubscription(): Promise<"granted" | "denied" | "
     const publicKey = keyRes.data?.data?.publicKey as string | undefined;
     if (!publicKey) return "error";
 
-    const reg =
-      (await navigator.serviceWorker.getRegistration()) ||
-      (await navigator.serviceWorker.register("/sw.js"));
-    await navigator.serviceWorker.ready;
+    const reg = await getPushRegistration();
 
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
@@ -61,6 +115,10 @@ export async function ensurePushSubscription(): Promise<"granted" | "denied" | "
     console.warn("[push] subscribe failed", err);
     return "error";
   }
+}
+
+export async function sendTestPushNotification() {
+  await apiClient.post(`${API_BASE}/push/test`);
 }
 
 /** Local OS notification when the tab is open (complements Web Push). */

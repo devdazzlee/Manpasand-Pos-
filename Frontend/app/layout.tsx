@@ -29,7 +29,10 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: '/icons/icon-192x192.png',
-    apple: '/icons/icon-192x192.png',
+    apple: [
+      { url: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-152x152.png', sizes: '152x152', type: 'image/png' },
+    ],
   },
   other: {
     'apple-mobile-web-app-capable': 'yes',
@@ -80,11 +83,15 @@ export default function RootLayout({
                     });
                   }
                 } else {
-                  window.addEventListener('load', function() {
-                    navigator.serviceWorker.register('/sw.js').catch(function(err) {
+                  var registerPosSw = function() {
+                    navigator.serviceWorker.register('/sw.js').then(function(reg) {
+                      if (reg && reg.update) reg.update().catch(function() {});
+                    }).catch(function(err) {
                       console.warn('[SW] register failed', err);
                     });
-                  });
+                  };
+                  registerPosSw();
+                  window.addEventListener('load', registerPosSw);
                 }
               }
             `,

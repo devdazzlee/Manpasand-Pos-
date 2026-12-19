@@ -31,8 +31,11 @@ export function usePWAInstall() {
   useEffect(() => {
     // Check if app is already installed
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-    const isInstalled = isStandalone || (window.navigator as any).standalone;
+    const isIOS =
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) &&
+      !(window as any).MSStream;
+    const isInstalled = isStandalone || (window.navigator as any).standalone === true;
 
     setState(prev => ({
       ...prev,

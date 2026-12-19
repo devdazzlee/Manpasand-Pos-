@@ -83,7 +83,9 @@ export function PWABanner({ className }: PWABannerProps) {
                 Install our <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-400">App</span>
               </h3>
               <p className={`${isMobile ? 'text-xs' : 'text-sm'} text-slate-300`}>
-                Get faster access, offline support, and a better experience
+                {isIOS
+                  ? "Add to Home Screen to receive iPhone stock-transfer notifications"
+                  : "Get faster access, offline support, and a better experience"}
               </p>
             </div>
 
@@ -148,6 +150,7 @@ export function PWABanner({ className }: PWABannerProps) {
                 <p>1. Tap the <strong>Share</strong> button (□↑) at the bottom</p>
                 <p>2. Scroll down and tap <strong>"Add to Home Screen"</strong></p>
                 <p>3. Tap <strong>"Add"</strong> to install</p>
+                <p>4. Open the Home Screen icon, then tap <strong>Enable notifications</strong></p>
               </div>
             </div>
           </div>
