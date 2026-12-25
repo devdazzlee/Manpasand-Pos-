@@ -490,6 +490,7 @@ export class BarcodeService {
     await tp.println(receiptData.thankYouMessage || 'Thank you for shopping with us!');
     await tp.println('WhatsApp: +92 342 3344040');
     await tp.println('Website: manpasandstore.com');
+    await tp.println('Powered by Ace Studios');
     if (receiptData.footerMessage) await tp.println(receiptData.footerMessage);
 
     if (receiptData.transactionId) {

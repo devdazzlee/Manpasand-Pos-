@@ -370,6 +370,7 @@ export async function printReceiptPDF(input: PrintJobInput) {
   const footerLines = [
     'WhatsApp: +92 342 3344040',
     'Website: manpasandstore.com',
+    'Powered by Ace Studios',
   ];
   if (receiptData.footerMessage) footerLines.unshift(receiptData.footerMessage);
   for (const line of footerLines) {

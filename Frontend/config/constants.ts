@@ -11,6 +11,9 @@ export const PEHNAWA_DEFAULT_STORE_ADDRESS = "";
 /** Number printed on receipts as "WhatsApp". */
 export const RECEIPT_WHATSAPP = "+92 342 3344040";
 
+/** Last line on sale receipts. */
+export const RECEIPT_POWERED_BY = "Powered by Ace Studios";
+
 /** Shown on product barcode labels before the product name (e.g. MANPASAND DATES). */
 export const BARCODE_LABEL_BRAND_PREFIX = "MANPASAND";
 

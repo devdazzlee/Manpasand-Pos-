@@ -641,6 +641,14 @@ app.post('/print-receipt', async (req, res) => {
       return `${normalized}, Karachi, Pakistan`;
     };
 
+    const placeTokens = (value) =>
+      String(value || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t && t !== 'branch');
+
     const buildReceiptBranchLine = (storeName, address) => {
       const rawStoreName =
         typeof storeName === 'string' ? storeName.trim() : '';
@@ -671,7 +679,21 @@ app.post('/print-receipt', async (req, res) => {
         return normalizedAddress;
       }
 
-      return `${normalizedStoreName}, ${normalizedAddress}`;
+      // "DHA Phase 4" + "Phase 4, DHA, Karachi, Pakistan" must not print
+      // "DHA Phase 4, Phase 4, DHA, Karachi, Pakistan".
+      const nameTokens = new Set(placeTokens(normalizedStoreName));
+      const extraAddress = normalizedAddress
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .filter((part) => {
+          const tokens = placeTokens(part);
+          return tokens.length > 0 && !tokens.every((t) => nameTokens.has(t));
+        });
+
+      return extraAddress.length
+        ? `${normalizedStoreName}, ${extraAddress.join(', ')}`
+        : normalizedStoreName;
     };
 
     // ===== HEADER =====
@@ -1053,7 +1075,8 @@ app.post('/print-receipt', async (req, res) => {
     if (!isReport) {
     const footerLines = [
       'WhatsApp: +92 342 3344040',
-      'Website: manpasandstore.com'
+      'Website: manpasandstore.com',
+      'Powered by Ace Studios'
     ];
     for (const line of footerLines) {
       const usedF = drawFit(line, margins.left, y, W, {
