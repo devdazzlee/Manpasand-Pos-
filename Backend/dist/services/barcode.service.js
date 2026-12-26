@@ -437,8 +437,9 @@ class BarcodeService {
         await tp.newLine();
         await tp.alignCenter();
         await tp.println(receiptData.thankYouMessage || 'Thank you for shopping with us!');
-        await tp.println('WhatsApp: +92 342 3344040');
+        await tp.println('Call / WhatsApp: 0342 3344040');
         await tp.println('Website: manpasandstore.com');
+        await tp.println('Software by Ace Studios 0336 2500357');
         if (receiptData.footerMessage)
             await tp.println(receiptData.footerMessage);
         if (receiptData.transactionId) {

@@ -1074,9 +1074,9 @@ app.post('/print-receipt', async (req, res) => {
     // Closing / report slips stay short — no shop contact footer.
     if (!isReport) {
     const footerLines = [
-      'WhatsApp: +92 342 3344040',
+      'Call / WhatsApp: 0342 3344040',
       'Website: manpasandstore.com',
-      'Powered by Ace Studios'
+      'Software by Ace Studios 0336 2500357'
     ];
     for (const line of footerLines) {
       const usedF = drawFit(line, margins.left, y, W, {

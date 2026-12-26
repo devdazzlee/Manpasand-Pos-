@@ -7,7 +7,7 @@ import { parseReturnNotes, formatSettlementLabel } from "@/components/returns/ut
 import {
   PEHNAWA_DEFAULT_STORE_ADDRESS,
   RECEIPT_WHATSAPP,
-  RECEIPT_POWERED_BY,
+  RECEIPT_SOFTWARE_BY,
   RECEIPT_EXCHANGE_POLICY_LINES,
   RECEIPT_EXCHANGE_POLICY_TITLE,
 } from "@/config/constants";
@@ -531,9 +531,9 @@ export const generateReceiptHtml = (data: ReceiptData, logoDataUri = ""): string
     ? `<div class="doc-title">${data.documentTitle}</div>`
     : "";
   const footerLines = [
-    `WhatsApp: ${RECEIPT_WHATSAPP}`,
+    `Call / WhatsApp: ${RECEIPT_WHATSAPP}`,
     "Website: manpasandstore.com",
-    RECEIPT_POWERED_BY,
+    RECEIPT_SOFTWARE_BY,
   ].filter(Boolean);
   const footerHtml = footerLines.map((line) => `<div class="footer-line">${line}</div>`).join("");
   const logoSrc = logoDataUri || (typeof window !== "undefined" ? `${window.location.origin}/logo.png` : "/logo.png");
@@ -918,9 +918,9 @@ export const buildReceiptPdfBlob = async (
       }
     }
   }
-  writeCentered(`WhatsApp: ${RECEIPT_WHATSAPP}`, { size: 8 });
+  writeCentered(`Call / WhatsApp: ${RECEIPT_WHATSAPP}`, { size: 8 });
   writeCentered("Website: manpasandstore.com", { size: 8 });
-  writeCentered(RECEIPT_POWERED_BY, { size: 8 });
+  writeCentered(RECEIPT_SOFTWARE_BY, { size: 8 });
 
   const blob = doc.output("blob");
   const filename = `receipt-${receiptData.transactionId || "sale"}.pdf`;

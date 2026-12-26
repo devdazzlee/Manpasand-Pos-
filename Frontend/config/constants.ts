@@ -8,11 +8,11 @@ export const API_BASE = "https://api.manpasandstore.com/api/v1";
 /** Used only when a branch has no address; empty = print just the branch name. */
 export const PEHNAWA_DEFAULT_STORE_ADDRESS = "";
 
-/** Number printed on receipts as "WhatsApp". */
-export const RECEIPT_WHATSAPP = "+92 342 3344040";
+/** Branch call and WhatsApp number printed on receipts. */
+export const RECEIPT_WHATSAPP = "0342 3344040";
 
 /** Last line on sale receipts. */
-export const RECEIPT_POWERED_BY = "Powered by Ace Studios";
+export const RECEIPT_SOFTWARE_BY = "Software by Ace Studios 0336 2500357";
 
 /** Shown on product barcode labels before the product name (e.g. MANPASAND DATES). */
 export const BARCODE_LABEL_BRAND_PREFIX = "MANPASAND";

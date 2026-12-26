@@ -368,9 +368,9 @@ export async function printReceiptPDF(input: PrintJobInput) {
   }
 
   const footerLines = [
-    'WhatsApp: +92 342 3344040',
+    'Call / WhatsApp: 0342 3344040',
     'Website: manpasandstore.com',
-    'Powered by Ace Studios',
+    'Software by Ace Studios 0336 2500357',
   ];
   if (receiptData.footerMessage) footerLines.unshift(receiptData.footerMessage);
   for (const line of footerLines) {
