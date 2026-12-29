@@ -146,6 +146,7 @@ const LABEL_SIZES: Record<string, { label: string; w: number; h: number; css: st
     h: 25,
     css: "50mm 25mm",
   },
+  "57x40mm": { label: "57 × 40 mm (Bixolon)", w: 57, h: 40, css: "57mm 40mm" },
   "58x40mm": { label: "58 × 40 mm (3 mm gap)", w: 58, h: 40, css: "58mm 40mm" },
   "50x30mm": { label: "50 × 30 mm", w: 50, h: 30, css: "50mm 30mm" },
   "60x40mm": { label: "60 × 40 mm", w: 60, h: 40, css: "60mm 40mm" },
@@ -157,6 +158,10 @@ const LABEL_SIZES: Record<string, { label: string; w: number; h: number; css: st
 const DEFAULT_LABEL_SIZE = "58x40mm";
 // New key: browsers had 50×25 auto-saved under the old one, which is not this shop's roll.
 const SETTINGS_KEY = "barcode-generator-settings-v2";
+
+function isBixolonLabelPrinter(name?: string | null) {
+  return /bixolon|bpl-?z|slp-?dx\s*220/i.test(name || "");
+}
 /** Print queue survives tab switches / remounts (dashboard unmounts this screen). */
 const QUEUE_KEY = "barcode-generator-print-queue-v1";
 
@@ -1020,6 +1025,7 @@ export default function BarcodeGenerator() {
   const paperSizeForPrintServer = (key: string) => {
     const allowed = [
       "50x25mm",
+      "57x40mm",
       "58x40mm",
       "50x30mm",
       "60x40mm",
@@ -1103,14 +1109,16 @@ export default function BarcodeGenerator() {
 
       if (languageHint !== "epl" && languageHint !== "zpl") {
         throw new Error(
-          `"${barcodePrinter}" is not a label printer (EPL/ZPL). Select Zebra UPS 2844 (or another label printer) in Printer Settings.`,
+          `"${barcodePrinter}" is not a label printer (EPL/ZPL). Select Zebra UPS 2844, BlackCopper BC-LP1300, Bixolon SLP-DX220, or another label printer.`,
         );
       }
 
       const result = await printBarcodeLabelsViaServer({
         printerName: barcodePrinter,
         items: itemsAtPrint,
-        paperSize: paperSizeForPrintServer(selectedPaperSize),
+        paperSize: isBixolonLabelPrinter(barcodePrinter)
+          ? "57x40mm"
+          : paperSizeForPrintServer(selectedPaperSize),
         copies: 1,
         dpi: (printerObj?.labelProfile?.dpi as 203 | 300) ?? 203,
         labelGapMM: 3,
@@ -1188,7 +1196,9 @@ export default function BarcodeGenerator() {
   const stockOf = (product: Product) => Number(product.current_stock ?? product.stock ?? 0);
   const activeCatalog = products.filter((p) => p.is_active !== false);
   const inStockCount = activeCatalog.filter((p) => stockOf(p) > 0).length;
-  const labelSize = LABEL_SIZES[selectedPaperSize] || LABEL_SIZES[DEFAULT_LABEL_SIZE];
+  const bixolonPrinter = isBixolonLabelPrinter(barcodePrinter);
+  const effectivePaperSize = bixolonPrinter ? "57x40mm" : selectedPaperSize;
+  const labelSize = LABEL_SIZES[effectivePaperSize] || LABEL_SIZES[DEFAULT_LABEL_SIZE];
   const activeFilterCount = (searchTerm.trim() ? 1 : 0) + (hasCatalogFilters(catalog) ? 1 : 0) + (inStockOnly ? 1 : 0);
 
   const clearFilters = () => {
@@ -1698,7 +1708,14 @@ export default function BarcodeGenerator() {
                   </p>
                 )}
                 {previewBarcodeSrc ? (
-                  <img src={previewBarcodeSrc} alt="Barcode preview" className="h-12 max-w-full object-contain" />
+                  <img
+                    src={previewBarcodeSrc}
+                    alt="Barcode preview"
+                    className={cn(
+                      "max-w-full object-contain",
+                      effectivePaperSize === "57x40mm" ? "h-[4.6rem]" : "h-12",
+                    )}
+                  />
                 ) : null}
                 <p className="break-all text-center font-mono text-[10px] text-slate-600">{previewBarcodeValue}</p>
                 {previewItem && itemBarcodeMode(previewItem) === "manual" && !previewItem.customBarcode?.trim() ? (
@@ -2013,7 +2030,11 @@ export default function BarcodeGenerator() {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label className="text-xs text-slate-600">Label size</Label>
-                  <Select value={selectedPaperSize} onValueChange={setSelectedPaperSize}>
+                  <Select
+                    value={effectivePaperSize}
+                    onValueChange={setSelectedPaperSize}
+                    disabled={bixolonPrinter}
+                  >
                     <SelectTrigger className="h-9">
                       <SelectValue />
                     </SelectTrigger>
@@ -2026,7 +2047,15 @@ export default function BarcodeGenerator() {
                     </SelectContent>
                   </Select>
                   <p className="text-[11px] leading-snug text-slate-500">
-                    Label roll: <strong>58×40 mm</strong>, gap <strong>3 mm</strong>. Wrong size clips text.
+                    {bixolonPrinter ? (
+                      <>
+                        Bixolon roll: <strong>57×40 mm</strong>, 3 mm side margins, barcode 38×12 mm, centered.
+                      </>
+                    ) : (
+                      <>
+                        Label roll: <strong>58×40 mm</strong>, gap <strong>3 mm</strong>. Wrong size clips text.
+                      </>
+                    )}
                   </p>
                 </div>
                 <div className="space-y-1.5">

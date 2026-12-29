@@ -321,7 +321,7 @@ export interface BarcodeLabelItem {
 export interface PrintBarcodeLabelsInput {
   printerName: string;
   items: BarcodeLabelItem[];
-  paperSize?: '3x2inch' | '50x25mm' | '50x30mm' | '60x40mm' | '58x40mm' | '40x25mm';
+  paperSize?: '3x2inch' | '50x25mm' | '50x30mm' | '60x40mm' | '58x40mm' | '57x40mm' | '40x25mm';
   /** Gap between labels on roll (mm), default 3 for 50×25 stock */
   labelGapMM?: number;
   copies?: number;
@@ -346,8 +346,8 @@ export function deriveLabelLanguageHint(
   if (/\(epl\)|\bepl\b|eltron|\blp\s*2844\b|lp2844|ups\s*lp|\bups\s*2844\b|\b2844\b/.test(s)) {
     return 'epl';
   }
-  // BlackCopper BC-LP1300 is a desktop barcode label printer (ZPL/EPL/TSPL).
-  if (/blackcopper|bc-?lp\s*\d+|tspl|zebra|zdesigner|\bzpl\b/.test(s)) {
+  // BlackCopper BC-LP1300 and Bixolon SLP-DX220 (BPL-Z) are desktop label printers.
+  if (/blackcopper|bc-?lp\s*\d+|tspl|zebra|zdesigner|\bzpl\b|bixolon|bpl-?z|slp-?dx\s*220/.test(s)) {
     return 'zpl';
   }
   return hint || 'generic';

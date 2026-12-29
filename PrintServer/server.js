@@ -6,6 +6,7 @@ const path = require('path');
 const PDFDocument = require('pdfkit');
 const { print } = require('pdf-to-printer');
 const bwipjs = require('bwip-js');
+const sharp = require('sharp');
 
 const app = express();
 const PORT = 3001; // Local print server port
@@ -200,7 +201,7 @@ function deriveLanguageHint(p) {
   // printers with ZPL/EPL/TSPL — NOT ESC/POS receipt printers. Older code
   // mapped "blackcopper" → escpos, which made barcode Test Print reject them.
   if (
-    /blackcopper|bc-?lp\s*\d+|tspl|\bzpl\b/.test(s) ||
+    /blackcopper|bc-?lp\s*\d+|tspl|\bzpl\b|bixolon|bpl-?z|slp-?dx\s*220/.test(s) ||
     s.includes('zebra') ||
     s.includes('zdesigner')
   ) {
@@ -210,8 +211,24 @@ function deriveLanguageHint(p) {
   return 'generic';
 }
 
+function isBixolonLabelPrinter(name) {
+  return /bixolon|bpl-?z|slp-?dx\s*220/i.test(String(name || ''));
+}
+
 function deriveLabelProfile(p) {
   const hint = deriveLanguageHint(p);
+  if (isBixolonLabelPrinter(`${p.driver?.name || ''} ${p.name || ''}`)) {
+    return {
+      paperSize: '57x40mm',
+      widthMM: 57,
+      heightMM: 40,
+      gapMM: 3,
+      marginMM: 3,
+      dpi: 203,
+      language: 'zpl',
+      model: 'Bixolon SLP-DX220B (BPL-Z, 57×40 mm)',
+    };
+  }
   if (hint === 'epl' || hint === 'zpl') {
     return {
       paperSize: '58x40mm',
@@ -231,6 +248,7 @@ function labelDimensionsMM(paperSize) {
   if (paperSize === '50x30mm') return { w: 50, h: 30 };
   if (paperSize === '60x40mm') return { w: 60, h: 40 };
   if (paperSize === '58x40mm') return { w: 58, h: 40 };
+  if (paperSize === '57x40mm') return { w: 57, h: 40 };
   if (paperSize === '3x2inch') return { w: 76.2, h: 50.8 };
   if (paperSize === '40x25mm') return { w: 40, h: 25 };
   return { w: 50, h: 25 };
@@ -1299,6 +1317,30 @@ function chooseEplBarNarrow(data, printableW, preferred = 3) {
   return 1;
 }
 
+function isValidEan13(code) {
+  if (!/^\d{13}$/.test(code)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    sum += Number(code[i]) * (i % 2 === 0 ? 1 : 3);
+  }
+  return ((10 - (sum % 10)) % 10) === Number(code[12]);
+}
+
+function mmToDots(mm, dpi) {
+  return Math.round((mm * dpi) / 25.4);
+}
+
+/** 0.25 mm bars, or 0.375 mm when the code is short enough to stay within maxWidthDots. */
+function chooseLabelModuleDots(data, dpi, maxWidthDots, symbology) {
+  const wide = Math.max(1, Math.round(0.375 / (25.4 / dpi)));
+  const normal = Math.max(1, Math.round(0.25 / (25.4 / dpi)));
+  const widthOf = (narrow) =>
+    symbology === 'ean13' ? 95 * narrow : code128WidthDots(data, narrow);
+  if (widthOf(wide) <= maxWidthDots) return wide;
+  if (widthOf(normal) <= maxWidthDots) return normal;
+  return 1;
+}
+
 function eplRowAdvance(row, gap) {
   return eplFontCellHeight(row.font, row.vMul || 1) + gap;
 }
@@ -1589,13 +1631,202 @@ function generateZPLForLargeLabel(item, options, width, height) {
   return zpl;
 }
 
-function generateZPLForLabel(item, options) {
+/** Mode-N Code 128: `>` starts an invocation, so a literal `>` is written `><`. */
+function escapeCode128ModeN(text) {
+  return escapeZPL(text).replace(/>/g, '><');
+}
+
+/**
+ * Build Code 128 field data with explicit start codes.
+ * Mode N otherwise stays in subset B, which made 9-digit codes print ~50 mm
+ * wide and run off the right edge of the Bixolon label.
+ */
+function code128DigitRun(text, from) {
+  let n = 0;
+  while (from + n < text.length && text[from + n] >= '0' && text[from + n] <= '9') n += 1;
+  return n;
+}
+
+/**
+ * Code 128 with subset switching, including quantity suffixes such as -q1111.
+ * Digit pairs stay in subset C so a quantity label keeps wide bars instead of
+ * dropping to a 1-dot module that looks cut down and scans poorly.
+ */
+function code128ModeNEncode(data) {
+  const raw = String(data || '');
+  if (!raw) return { field: '', symbols: 0 };
+
+  const allDigits = /^\d+$/.test(raw);
+  let subset = (allDigits && raw.length >= 2) || code128DigitRun(raw, 0) >= 4 ? 'C' : 'B';
+  let field = subset === 'C' ? '>;' : '>:';
+  let symbols = 0;
+  let i = 0;
+
+  while (i < raw.length) {
+    if (subset === 'C') {
+      if (i + 1 < raw.length && raw[i] >= '0' && raw[i] <= '9' && raw[i + 1] >= '0' && raw[i + 1] <= '9') {
+        field += raw[i] + raw[i + 1];
+        symbols += 1;
+        i += 2;
+        continue;
+      }
+      field += '>6';
+      subset = 'B';
+      symbols += 1;
+      continue;
+    }
+
+    const run = code128DigitRun(raw, i);
+    const evenRun = run >= 2 && run % 2 === 0;
+    const switchToC = run >= 4 || (evenRun && i + run === raw.length);
+    if (switchToC) {
+      field += '>5';
+      subset = 'C';
+      symbols += 1;
+      continue;
+    }
+
+    field += escapeCode128ModeN(raw[i]);
+    symbols += 1;
+    i += 1;
+  }
+
+  return { field, symbols };
+}
+
+function code128ModeNField(data) {
+  return code128ModeNEncode(data).field;
+}
+
+function code128ModeNWidthDots(data, narrow) {
+  const raw = String(data || '');
+  if (!raw) return 0;
+  return (11 * (code128ModeNEncode(raw).symbols + 2) + 13) * narrow;
+}
+
+function chooseBixolonModuleDots(data, hardMaxDots, ean13) {
+  const widthOf = (narrow) => (ean13 ? 95 * narrow : code128ModeNWidthDots(data, narrow));
+  // Same bar thickness on every Bixolon label, including quantity suffixes.
+  // Step down only when that barcode cannot fit inside the side margins.
+  for (let narrow = 2; narrow >= 1; narrow -= 1) {
+    if (widthOf(narrow) <= hardMaxDots) return narrow;
+  }
+  return 1;
+}
+
+/** Draw every Bixolon barcode at the same 38×12 mm size, whatever the quantity. */
+async function bixolonBarcodeGraphic(data, ean13, widthDots, heightDots) {
+  const png = await bwipjs.toBuffer({
+    bcid: ean13 ? 'ean13' : 'code128',
+    text: ean13 ? String(data).slice(0, 12) : String(data),
+    scale: 4,
+    height: 12,
+    includetext: false,
+    paddingwidth: 0,
+    paddingheight: 0,
+    backgroundcolor: 'FFFFFF',
+  });
+  const pixels = await sharp(png)
+    .resize(widthDots, heightDots, { kernel: 'nearest', fit: 'fill' })
+    .greyscale()
+    .raw()
+    .toBuffer();
+  const bytesPerRow = Math.ceil(widthDots / 8);
+  const packed = Buffer.alloc(bytesPerRow * heightDots);
+  for (let y = 0; y < heightDots; y += 1) {
+    for (let x = 0; x < widthDots; x += 1) {
+      if (pixels[y * widthDots + x] < 128) {
+        packed[y * bytesPerRow + (x >> 3)] |= 0x80 >> (x & 7);
+      }
+    }
+  }
+  return {
+    bytesPerRow,
+    totalBytes: packed.length,
+    hex: packed.toString('hex').toUpperCase(),
+  };
+}
+
+/**
+ * Bixolon SLP-DX220B prints at most 54 mm across, on a 57×40 mm label.
+ * Side margins 3 mm, top/bottom 2 mm, barcode 38×12 mm, centered.
+ */
+async function generateZPLFor57x40Label(item, options) {
+  const dpi = options.dpi || 203;
+  // SLP-DX220 head is 54 mm. ^PW must match that, or content shifts right and clips.
+  const width = mmToDots(54, dpi);
+  const height = mmToDots(40, dpi);
+  const marginX = mmToDots(3, dpi);
+  const marginY = mmToDots(2, dpi);
+  const inner = width - marginX * 2;
+  const barH = mmToDots(12, dpi);
+  const data = item.barcode ? String(item.barcode).trim() : '';
+  const ean13 = isValidEan13(data);
+  const barsW = Math.min(mmToDots(38, dpi), inner);
+  const showHri = options.humanReadable !== false && data;
+
+  const { product } = splitPehnawaLabelTitle(item.name || '');
+  const name = product || String(item.name || '');
+  const price = Number(item.price);
+  const priceText =
+    item.price !== undefined && item.price !== null && Number.isFinite(price)
+      ? `Rs ${price.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+      : '';
+  const weightText = item.netWeight ? String(item.netWeight) : '';
+  const meta = [weightText, priceText].filter(Boolean).join('   ');
+
+  const nameSize = mmToDots(3.0, dpi);
+  const metaSize = mmToDots(3.2, dpi);
+  const hriSize = mmToDots(2.4, dpi);
+  const gapAfterName = mmToDots(0.8, dpi);
+  const gapAfterMeta = mmToDots(1.4, dpi);
+  const gapAfterBars = mmToDots(0.6, dpi);
+  const nameLines = name.length > 22 ? 2 : 1;
+
+  let block = 0;
+  if (name) block += nameSize * nameLines + gapAfterName;
+  if (meta) block += metaSize + gapAfterMeta;
+  if (data) block += barH + (showHri ? gapAfterBars + hriSize : 0);
+
+  const avail = height - marginY * 2;
+  let y = marginY + Math.max(0, Math.floor((avail - block) / 2));
+
+  let zpl = '^XA\n';
+  zpl += `^PW${width}\n^LL${height}\n^LH0,0\n^LS0\n^LT0\n^CI28\n`;
+
+  if (name) {
+    zpl += `^FO${marginX},${y}^A0N,${nameSize},${nameSize}^FB${inner},${nameLines},0,C,0^FD${escapeZPL(name)}^FS\n`;
+    y += nameSize * nameLines + gapAfterName;
+  }
+  if (meta) {
+    zpl += `^FO${marginX},${y}^A0N,${metaSize},${metaSize}^FB${inner},1,0,C,0^FD${escapeZPL(meta)}^FS\n`;
+    y += metaSize + gapAfterMeta;
+  }
+
+  if (data) {
+    const x = Math.max(marginX, Math.round((width - barsW) / 2));
+    const graphic = await bixolonBarcodeGraphic(data, ean13, barsW, barH);
+    zpl += `^FO${x},${y}^GFA,${graphic.totalBytes},${graphic.totalBytes},${graphic.bytesPerRow},${graphic.hex}^FS\n`;
+    if (showHri) {
+      const hriY = y + barH + gapAfterBars;
+      zpl += `^FO${marginX},${hriY}^A0N,${hriSize},${hriSize}^FB${inner},1,0,C,0^FD${escapeZPL(data)}^FS\n`;
+    }
+  }
+
+  zpl += '^XZ\n';
+  return zpl;
+}
+
+async function generateZPLForLabel(item, options) {
   const dpi = options.dpi || 203;
   const humanReadable = options.humanReadable;
   const { w, h } = labelDimensionsMM(options.paperSize || '50x25mm');
   const width = Math.round((w * dpi) / 25.4);
   const height = Math.round((h * dpi) / 25.4);
 
+  if (options.paperSize === '57x40mm' || (w === 57 && h === 40)) {
+    return generateZPLFor57x40Label(item, { ...options, dpi, humanReadable });
+  }
   if (w >= 50 && h >= 38) return generateZPLForLargeLabel(item, options, width, height);
   
   // Generous margins to prevent cutting on all printers
@@ -1727,7 +1958,9 @@ app.post('/print-barcode-labels', async (req, res) => {
       mode === 'raw' ||
       (mode === 'auto' && (languageHint === 'epl' || languageHint === 'zpl'));
 
-    const paper = paperSize || (languageHint === 'epl' ? '58x40mm' : '3x2inch');
+    const paper = isBixolonLabelPrinter(printerName)
+      ? '57x40mm'
+      : (paperSize || (languageHint === 'epl' ? '58x40mm' : '3x2inch'));
     const copiesCount = Math.max(1, copies || 1);
     const human = !!humanReadable;
     const dpi = dpiBody || 203;
@@ -1745,7 +1978,7 @@ app.post('/print-barcode-labels', async (req, res) => {
               labelGapMM,
             });
           } else {
-            raw += generateZPLForLabel(it, { dpi, humanReadable: human, paperSize: paper });
+            raw += await generateZPLForLabel(it, { dpi, humanReadable: human, paperSize: paper });
           }
         }
       }
@@ -1789,10 +2022,12 @@ app.post('/print-barcode-labels', async (req, res) => {
     
     console.log(`[PDF] Page size: ${labelWidth.toFixed(2)}pt × ${labelHeight.toFixed(2)}pt (${(labelWidth/2.83464567).toFixed(1)}mm × ${(labelHeight/2.83464567).toFixed(1)}mm)`);
     
-    // Safe margins – most barcode/label printers have ~3-4 mm non-printable area
+    // Safe margins – most barcode/label printers have ~3-4 mm non-printable area.
+    // Bixolon 57×40 mm stock uses 3 mm left/right and 2 mm top/bottom.
+    const sideMarginMM = 3;
     const M = { 
-      left: mm(3),    
-      right: mm(3), 
+      left: mm(sideMarginMM),    
+      right: mm(sideMarginMM), 
       top: mm(2),     
       bottom: mm(2)   
     };
@@ -1809,9 +2044,9 @@ app.post('/print-barcode-labels', async (req, res) => {
     const META = paper === '3x2inch' ? 9 : 8;
     const PRICE = paper === '3x2inch' ? 10 : 9;
     
-    // Barcode dimensions – use 65% of safe content width to avoid edge clipping
-    const BAR_W_MAX = CW * 0.65;
-    const BAR_H_MM = paper === '3x2inch' ? 7 : 7;
+    // 57×40 mm labels: barcode 38 mm wide and 12 mm tall. Other rolls stay narrower.
+    const BAR_W_MAX = paper === '57x40mm' ? mm(38) : CW * 0.65;
+    const BAR_H_MM = paper === '57x40mm' ? 12 : 7;
     const SCALE = 2;
 
     for (const it of items) {
@@ -1856,10 +2091,14 @@ app.post('/print-barcode-labels', async (req, res) => {
 
         // ---- BARCODE ----
         try {
+          const barcodeText = String(it.barcode || '');
+          const useEan13 = paper === '57x40mm' && isValidEan13(barcodeText);
           const png = await new Promise((resolve, reject) => {
             bwipjs.toBuffer({
-              bcid: 'code128',
-              text: String(it.barcode),
+              bcid: useEan13 ? 'ean13' : 'code128',
+              text: paper === '57x40mm'
+                ? (useEan13 ? barcodeText.slice(0, 12) : barcodeText)
+                : String(it.barcode),
               scale: SCALE,
               height: BAR_H_MM,
               includetext: human,
@@ -1885,19 +2124,34 @@ app.post('/print-barcode-labels', async (req, res) => {
           // Calculate barcode size to fit remaining space (EXACT match to backend)
           const remainingHeight = (M.top + CH) - y;
           
-          let barcodeWidth = BAR_W_MAX;
+          let barcodeWidth = paper === '57x40mm' ? Math.min(BAR_W_MAX, contentWidth) : BAR_W_MAX;
           let barcodeHeight = barcodeWidth * aspectRatio;
 
-          // Ensure barcode fits vertically – use 80% of remaining height to prevent clipping
-          if (barcodeHeight > remainingHeight * 0.80) {
-            barcodeHeight = remainingHeight * 0.80;
-            barcodeWidth = barcodeHeight / aspectRatio;
-          }
+          if (paper !== '57x40mm') {
+            // Ensure barcode fits vertically – use 80% of remaining height to prevent clipping
+            if (barcodeHeight > remainingHeight * 0.80) {
+              barcodeHeight = remainingHeight * 0.80;
+              barcodeWidth = barcodeHeight / aspectRatio;
+            }
 
-          // Final width guard: never exceed safe content width
-          if (barcodeWidth > contentWidth * 0.90) {
-            barcodeWidth = contentWidth * 0.90;
-            barcodeHeight = barcodeWidth * aspectRatio;
+            // Final width guard: never exceed safe content width
+            if (barcodeWidth > contentWidth * 0.90) {
+              barcodeWidth = contentWidth * 0.90;
+              barcodeHeight = barcodeWidth * aspectRatio;
+            }
+          } else {
+            // Keep bars near 15 mm. Human-readable text makes the image taller than the bars.
+            const targetH = mm(BAR_H_MM) * (human ? 1.22 : 1);
+            if (barcodeHeight > 0) {
+              const fit = Math.min(1, targetH / barcodeHeight, remainingHeight / barcodeHeight);
+              barcodeHeight *= fit;
+              barcodeWidth *= fit;
+            }
+            if (barcodeWidth > Math.min(contentWidth, BAR_W_MAX)) {
+              const fit = Math.min(contentWidth, BAR_W_MAX) / barcodeWidth;
+              barcodeWidth *= fit;
+              barcodeHeight *= fit;
+            }
           }
 
           // Center barcode horizontally and vertically in remaining space

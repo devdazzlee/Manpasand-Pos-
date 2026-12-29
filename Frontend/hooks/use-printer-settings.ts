@@ -32,7 +32,7 @@ function isLabelPrinter(p: PrinterInfo): boolean {
   return (
     p.languageHint === 'epl' ||
     p.languageHint === 'zpl' ||
-    /\(epl\)|eltron|\blp\s*2844\b|lp2844|ups lp|blackcopper|bc-?lp\s*\d+|zebra|zdesigner/.test(s)
+    /\(epl\)|eltron|\blp\s*2844\b|lp2844|ups lp|blackcopper|bc-?lp\s*\d+|zebra|zdesigner|bixolon|bpl-?z|slp-?dx\s*220/.test(s)
   );
 }
 

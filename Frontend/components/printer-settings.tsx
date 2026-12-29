@@ -153,7 +153,7 @@ export function PrinterSettings() {
       );
       if (languageHint !== "epl" && languageHint !== "zpl") {
         throw new Error(
-          `"${barcodePrinter}" is not a label printer (EPL/ZPL). Select Zebra UPS 2844, BlackCopper BC-LP1300, or another label printer.`,
+          `"${barcodePrinter}" is not a label printer (EPL/ZPL). Select Zebra UPS 2844, BlackCopper BC-LP1300, Bixolon SLP-DX220, or another label printer.`,
         );
       }
       const result = await printBarcodeLabelsViaServer({
@@ -171,7 +171,9 @@ export function PrinterSettings() {
             ).toISOString(),
           },
         ],
-        paperSize: "58x40mm",
+        paperSize: /bixolon|bpl-?z|slp-?dx\s*220/i.test(barcodePrinter)
+          ? "57x40mm"
+          : "58x40mm",
         labelGapMM: 3,
         copies: 1,
         dpi: 203,
@@ -454,9 +456,20 @@ export function PrinterSettings() {
                 if (hint === "zpl") {
                   return (
                     <p className="text-xs text-gray-600 leading-relaxed px-1">
-                      Detected <strong>ZPL label printer</strong> (e.g. BlackCopper
-                      BC-LP1300): Test Print sends raw ZPL — keep the Print Server
-                      running on this PC.
+                      {/bixolon|bpl-?z|slp-?dx\s*220/i.test(barcodePrinter) ? (
+                        <>
+                          Detected <strong>Bixolon SLP-DX220 (BPL-Z)</strong>: Test
+                          Print sends raw ZPL at <strong>57×40 mm</strong>, 3 mm
+                          side margins, barcode 38×12 mm centered — keep the Print
+                          Server running on this PC.
+                        </>
+                      ) : (
+                        <>
+                          Detected <strong>ZPL label printer</strong> (e.g. BlackCopper
+                          BC-LP1300): Test Print sends raw ZPL — keep the Print Server
+                          running on this PC.
+                        </>
+                      )}
                     </p>
                   );
                 }
